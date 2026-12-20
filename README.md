@@ -19,7 +19,7 @@ A tactile, zero-dependency random card shuffler inspired by Wheel of Names (`whe
   - Synthesized Web Audio sound effects (card flicks, ribbon ticks, flips, and reveal chime) plus optional confetti burst.
   - **Shareable deck links** via UTF-8-safe URL hash encoding (`#deck=...`) and automatic `localStorage` persistence.
   - Keyboard shortcuts (`Space` or `Ctrl/Cmd+Enter` to shuffle & draw, `Esc` to close modals) and desktop **Focus Mode**.
-  - Respects `prefers-reduced-motion` and uses cryptographically uniform randomness (`crypto.getRandomValues` with rejection sampling).
+  - Optional **Reduce animations** toggle in Settings, and cryptographically uniform randomness (`crypto.getRandomValues` with rejection sampling).
 
 ## Run Locally
 

@@ -46,9 +46,6 @@ export class ConfettiBurst {
 
   launch(count = 85) {
     if (!this.enabled || !this.ctx) return;
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      return;
-    }
 
     this.resize();
     const originX = this.width * (window.innerWidth > 960 ? 0.36 : 0.5);

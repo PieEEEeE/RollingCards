@@ -1745,22 +1745,21 @@ button:disabled {
   }
 }
 
-/* ---------- Reduced Motion ---------- */
+/* ---------- Optional Reduced Motion (in-app setting) ---------- */
 
-@media (prefers-reduced-motion: reduce) {
-  .card-inner,
-  .card.is-idle-fan,
-  .card.is-pickable,
-  .roll-track .card,
-  .modal-card,
-  .modal-backdrop,
-  .toast {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
-  }
-
-  .card.is-revealed .card-front::after {
-    animation: none !important;
-    opacity: 0;
-  }
+[data-reduced-motion='true'] .card-inner,
+[data-reduced-motion='true'] .card.is-idle-fan,
+[data-reduced-motion='true'] .card.is-pickable,
+[data-reduced-motion='true'] .roll-track .card,
+[data-reduced-motion='true'] .modal-card,
+[data-reduced-motion='true'] .modal-backdrop,
+[data-reduced-motion='true'] .toast {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
 }
+
+[data-reduced-motion='true'] .card.is-revealed .card-front::after {
+  animation: none !important;
+  opacity: 0;
+}
+

@@ -27,6 +27,7 @@ const DEFAULT_SETTINGS = {
   speed: 'normal', // 'fast' | 'normal' | 'suspense'
   sound: true,
   confetti: true,
+  reducedMotion: false,
   cardBack: 'crimson', // 'crimson' | 'navy' | 'forest'
   autoRemove: false,
 };
@@ -104,6 +105,7 @@ function init() {
   const resultsEmpty = document.getElementById('results-empty');
 
   const toggleConfetti = document.getElementById('toggle-confetti');
+  const toggleReducedMotion = document.getElementById('toggle-reduced-motion');
   const speedButtons = Array.from(document.querySelectorAll('[data-speed]'));
   const backButtons = Array.from(document.querySelectorAll('[data-card-back]'));
 
@@ -310,7 +312,10 @@ function init() {
       btn.setAttribute('aria-pressed', String(active));
     });
     toggleConfetti.checked = Boolean(state.settings.confetti);
+    toggleReducedMotion.checked = Boolean(state.settings.reducedMotion);
     toggleAutoRemove.checked = Boolean(state.settings.autoRemove);
+    document.documentElement.dataset.reducedMotion = String(Boolean(state.settings.reducedMotion));
+    confetti.setEnabled(Boolean(state.settings.confetti && !state.settings.reducedMotion));
 
     // Focus mode
     appShell.dataset.focus = String(state.isFocusMode);
@@ -499,6 +504,7 @@ function init() {
     const options = {
       backStyle: state.settings.cardBack,
       speed: state.settings.speed,
+      reducedMotion: Boolean(state.settings.reducedMotion),
     };
 
     let outcome = null;
@@ -712,8 +718,14 @@ function init() {
 
   toggleConfetti.addEventListener('change', () => {
     state.settings.confetti = toggleConfetti.checked;
-    confetti.setEnabled(state.settings.confetti);
+    confetti.setEnabled(Boolean(state.settings.confetti && !state.settings.reducedMotion));
     persistState();
+  });
+
+  toggleReducedMotion.addEventListener('change', () => {
+    state.settings.reducedMotion = toggleReducedMotion.checked;
+    persistState();
+    updateControlsUI();
   });
 
   btnShare.addEventListener('click', async () => {
