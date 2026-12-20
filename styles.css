@@ -213,6 +213,7 @@ button:disabled {
   padding: 0 28px;
   flex-shrink: 0;
   margin-top: 8px;
+  z-index: 40;
 }
 
 .brand {
