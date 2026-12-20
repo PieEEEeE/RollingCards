@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RollingCards — Shuffle &amp; Pick Random Cards</title>
+    <meta
+      name="description"
+      content="Add names, ideas, or items to a tactile deck of cards and pick a winner with 3D riffle shuffles, a rolling card ribbon, or interactive face-down picks."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='6' width='16' height='22' rx='3' fill='%238c2b20' stroke='%23e2c27f' stroke-width='1.4' transform='rotate(-12 12 17)'/%3E%3Crect x='12' y='4' width='16' height='22' rx='3' fill='%23fcf8ee' stroke='%23d4b168' stroke-width='1.4' transform='rotate(10 20 15)'/%3E%3Ctext x='20' y='19' font-family='serif' font-size='11' fill='%23c43c27' text-anchor='middle' transform='rotate(10 20 15)'%3E%E2%9C%A6%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app-shell" class="app-shell" data-focus="false">
+      <!-- Primary Card Table Stage -->
+      <main class="table-pane">
+        <header class="table-header">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+                <rect
+                  x="3"
+                  y="6"
+                  width="15"
+                  height="21"
+                  rx="2.6"
+                  transform="rotate(-12 10.5 16.5)"
+                  fill="#8c2b20"
+                  stroke="#e3c47e"
+                  stroke-width="1.3"
+                />
+                <rect
+                  x="13"
+                  y="4"
+                  width="15"
+                  height="21"
+                  rx="2.6"
+                  transform="rotate(9 20.5 14.5)"
+                  fill="#fbf7ee"
+                  stroke="#d9b974"
+                  stroke-width="1.3"
+                />
+                <path
+                  d="M20.5 11.2 L21.7 13.7 L24.2 14.9 L21.7 16.1 L20.5 18.6 L19.3 16.1 L16.8 14.9 L19.3 13.7 Z"
+                  fill="#c93e29"
+                  transform="rotate(9 20.5 14.9)"
+                />
+              </svg>
+            </span>
+            <h1 class="brand-title">RollingCards</h1>
+            <span id="brand-deck-count" class="brand-deck-count">8 cards</span>
+          </div>
+
+          <div class="header-actions">
+            <button
+              id="btn-sound"
+              type="button"
+              class="icon-btn"
+              aria-pressed="true"
+              aria-label="Toggle sound effects"
+              title="Toggle sound effects"
+            >
+              <svg
+                id="sound-icon-on"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+              <svg
+                id="sound-icon-off"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                hidden
+              >
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <line x1="23" y1="9" x2="17" y2="15" />
+                <line x1="17" y1="9" x2="23" y2="15" />
+              </svg>
+            </button>
+
+            <div class="settings-anchor">
+              <button
+                id="btn-settings"
+                type="button"
+                class="icon-btn"
+                aria-haspopup="true"
+                aria-expanded="false"
+                aria-controls="settings-popover"
+                aria-label="Deck settings"
+                title="Settings"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="3" />
+                  <path
+                    d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+                  />
+                </svg>
+                <span class="btn-label-desktop">Settings</span>
+              </button>
+
+              <div
+                id="settings-popover"
+                class="popover settings-popover"
+                role="dialog"
+                aria-label="Card table settings"
+                hidden
+              >
+                <div class="setting-group">
+                  <span class="setting-label">Animation Speed</span>
+                  <div class="segmented-group" role="group" aria-label="Animation speed">
+                    <button type="button" class="seg-btn" data-speed="fast" aria-pressed="false">
+                      Fast
+                    </button>
+                    <button type="button" class="seg-btn is-active" data-speed="normal" aria-pressed="true">
+                      Normal
+                    </button>
+                    <button type="button" class="seg-btn" data-speed="suspense" aria-pressed="false">
+                      Suspense
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-group">
+                  <span class="setting-label">Card Back Design</span>
+                  <div class="back-swatches" role="group" aria-label="Card back design">
+                    <button
+                      type="button"
+                      class="swatch-btn is-active"
+                      data-card-back="crimson"
+                      aria-pressed="true"
+                    >
+                      <span class="swatch-chip swatch-crimson" aria-hidden="true"></span>
+                      Crimson
+                    </button>
+                    <button
+                      type="button"
+                      class="swatch-btn"
+                      data-card-back="navy"
+                      aria-pressed="false"
+                    >
+                      <span class="swatch-chip swatch-navy" aria-hidden="true"></span>
+                      Navy
+                    </button>
+                    <button
+                      type="button"
+                      class="swatch-btn"
+                      data-card-back="forest"
+                      aria-pressed="false"
+                    >
+                      <span class="swatch-chip swatch-forest" aria-hidden="true"></span>
+                      Forest
+                    </button>
+                  </div>
+                </div>
+
+                <label class="setting-toggle-row" for="toggle-confetti">
+                  <span>Celebration confetti</span>
+                  <input id="toggle-confetti" type="checkbox" class="toggle-input" checked />
+                </label>
+              </div>
+            </div>
+
+            <button
+              id="btn-share"
+              type="button"
+              class="icon-btn"
+              aria-label="Copy shareable link for this deck"
+              title="Share deck link"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+              </svg>
+              <span class="btn-label-desktop">Share</span>
+            </button>
+
+            <button
+              id="btn-focus"
+              type="button"
+              class="icon-btn btn-focus-toggle"
+              aria-pressed="false"
+              aria-label="Toggle focus mode"
+              title="Expand card table"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <button
+          id="btn-focus-restore"
+          type="button"
+          class="icon-btn focus-restore-btn"
+          hidden
+        >
+          Show Panel
+        </button>
+
+        <!-- Interactive Stage -->
+        <section class="stage-wrapper" aria-label="Card shuffling table">
+          <p id="stage-status" class="stage-status" aria-live="polite"></p>
+          <div id="card-stage" class="card-stage"></div>
+          <div id="stage-deck-pill" class="stage-deck-pill" aria-hidden="true"></div>
+        </section>
+
+        <!-- Table Control Dock -->
+        <footer class="table-controls">
+          <div class="mode-switch" role="group" aria-label="Shuffle animation mode">
+            <button
+              id="mode-riffle"
+              type="button"
+              class="mode-btn is-active"
+              aria-pressed="true"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="5" width="9" height="14" rx="2" transform="rotate(-10 7.5 12)" />
+                <rect x="12" y="5" width="9" height="14" rx="2" transform="rotate(10 16.5 12)" />
+              </svg>
+              Riffle
+            </button>
+            <button
+              id="mode-roll"
+              type="button"
+              class="mode-btn"
+              aria-pressed="false"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="6" width="5" height="12" rx="1.2" />
+                <rect x="9.5" y="4" width="5" height="16" rx="1.2" />
+                <rect x="17" y="6" width="5" height="12" rx="1.2" />
+              </svg>
+              Roll
+            </button>
+            <button
+              id="mode-pick"
+              type="button"
+              class="mode-btn"
+              aria-pressed="false"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 17 9 5l5 1.5L10 18.5Z" />
+                <path d="M13 7l6 3-5 10" />
+              </svg>
+              Fan Pick
+            </button>
+          </div>
+
+          <button id="btn-shuffle-draw" type="button" class="btn-primary-draw">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="16 3 21 3 21 8" />
+              <line x1="4" y1="20" x2="21" y2="3" />
+              <polyline points="21 16 21 21 16 21" />
+              <line x1="15" y1="15" x2="21" y2="21" />
+              <line x1="4" y1="4" x2="9" y2="9" />
+            </svg>
+            <span id="draw-btn-label">Shuffle &amp; Draw</span>
+          </button>
+
+          <span class="shortcut-hint" aria-hidden="true">
+            <kbd>Space</kbd> or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+          </span>
+        </footer>
+      </main>
+
+      <!-- Warm Paper Scorepad Sidebar -->
+      <aside class="sidebar" aria-label="Entries and results">
+        <div class="sidebar-tabs" role="tablist" aria-label="Deck panels">
+          <button
+            id="tab-entries"
+            type="button"
+            class="tab-btn is-active"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-entries"
+          >
+            Entries
+            <span id="entries-count-badge" class="tab-badge">8</span>
+          </button>
+          <button
+            id="tab-results"
+            type="button"
+            class="tab-btn"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-results"
+          >
+            Results
+            <span id="results-count-badge" class="tab-badge">0</span>
+          </button>
+        </div>
+
+        <!-- Entries Panel -->
+        <section
+          id="panel-entries"
+          class="sidebar-panel"
+          role="tabpanel"
+          aria-labelledby="tab-entries"
+        >
+          <div class="panel-toolbar">
+            <button id="btn-shuffle-list" type="button" class="tool-btn" title="Shuffle list order">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="16 3 21 3 21 8" />
+                <line x1="4" y1="20" x2="21" y2="3" />
+                <polyline points="21 16 21 21 16 21" />
+                <line x1="15" y1="15" x2="21" y2="21" />
+                <line x1="4" y1="4" x2="9" y2="9" />
+              </svg>
+              Shuffle
+            </button>
+
+            <button id="btn-sort-list" type="button" class="tool-btn" title="Sort entries A to Z">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M11 5h10M11 9h7M11 13h4" />
+                <path d="M3 17l3 3 3-3M6 18V4" />
+              </svg>
+              Sort
+            </button>
+
+            <div class="presets-anchor">
+              <button
+                id="btn-presets"
+                type="button"
+                class="tool-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="presets-popover"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                  <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                </svg>
+                Presets
+              </button>
+              <div
+                id="presets-popover"
+                class="popover presets-popover"
+                role="menu"
+                aria-label="Sample decks"
+                hidden
+              ></div>
+            </div>
+
+            <button
+              id="btn-clear-list"
+              type="button"
+              class="tool-btn is-danger"
+              title="Clear all entries"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6" />
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                <path d="M10 11v6M14 11v6" />
+              </svg>
+              Clear
+            </button>
+          </div>
+
+          <div id="restore-bar" class="restore-bar" hidden>
+            <span id="restore-text">0 removed</span>
+            <button id="btn-restore-removed" type="button" class="restore-btn">
+              Restore All
+            </button>
+          </div>
+
+          <div class="entries-editor-wrap">
+            <label for="entries-input" class="sr-only">
+              Enter one name or item per line
+            </label>
+            <textarea
+              id="entries-input"
+              class="entries-textarea"
+              placeholder="Enter one name or item per line…"
+              spellcheck="false"
+            ></textarea>
+          </div>
+
+          <div class="sidebar-footer">
+            <label class="auto-remove-row" for="toggle-auto-remove">
+              <span>
+                Remove winner after draw
+                <small>Draw without replacement</small>
+              </span>
+              <input id="toggle-auto-remove" type="checkbox" class="toggle-input" />
+            </label>
+            <p class="editor-tip">
+              One item per line. Add duplicate lines to weight a card’s odds.
+            </p>
+          </div>
+        </section>
+
+        <!-- Results Panel -->
+        <section
+          id="panel-results"
+          class="sidebar-panel"
+          role="tabpanel"
+          aria-labelledby="tab-results"
+          hidden
+        >
+          <div class="panel-toolbar">
+            <button id="btn-copy-results" type="button" class="tool-btn" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              Copy Results
+            </button>
+            <button id="btn-clear-results" type="button" class="tool-btn is-danger" disabled>
+              Clear History
+            </button>
+          </div>
+
+          <div id="results-empty" class="results-empty">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="3" width="16" height="18" rx="2.5" />
+              <line x1="8" y1="8" x2="16" y2="8" />
+              <line x1="8" y1="12" x2="16" y2="12" />
+              <line x1="8" y1="16" x2="12" y2="16" />
+            </svg>
+            <p>Your drawn cards will appear here in order.</p>
+          </div>
+
+          <ol id="results-list" class="results-list" hidden></ol>
+        </section>
+      </aside>
+    </div>
+
+    <!-- Winner Reveal Modal -->
+    <div
+      id="winner-modal"
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="winner-hero-text"
+      hidden
+    >
+      <div class="modal-card">
+        <p id="winner-eyebrow" class="modal-eyebrow">Draw #1</p>
+
+        <div class="winner-hero-card">
+          <div id="winner-corner-top" class="card-corner card-corner-top suit-crimson" aria-hidden="true">
+            <span class="card-suit">✦</span>
+          </div>
+          <h2 id="winner-hero-text" class="winner-hero-text"></h2>
+          <div id="winner-corner-bottom" class="card-corner card-corner-bottom suit-crimson" aria-hidden="true">
+            <span class="card-suit">✦</span>
+          </div>
+        </div>
+
+        <p id="winner-status-note" class="modal-status-note" hidden></p>
+
+        <div class="modal-actions">
+          <button id="btn-winner-remove" type="button" class="modal-btn modal-btn-remove">
+            Remove from Deck
+          </button>
+          <button id="btn-winner-keep" type="button" class="modal-btn">
+            Keep in Deck
+          </button>
+          <button id="btn-winner-again" type="button" class="modal-btn modal-btn-again">
+            Shuffle Again
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Region -->
+    <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+    <!-- Celebration Confetti Canvas -->
+    <canvas id="confetti-canvas" class="confetti-canvas" aria-hidden="true"></canvas>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
