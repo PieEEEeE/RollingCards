@@ -2,6 +2,8 @@
 
 A tactile, zero-dependency random card shuffler inspired by Wheel of Names (`wheelofnames.com`). Add any list of names, dinner ideas, team icebreakers, or items—one per line—and pick a winner with animated card shuffles.
 
+**Live Site:** https://pieeeeee.github.io/RollingCards/
+
 ## Features
 
 - **Three Shuffle & Draw Modes**
