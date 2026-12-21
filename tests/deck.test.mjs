@@ -6,12 +6,16 @@ import {
   parseEntries,
   fisherYatesShuffle,
   pickRandomEntry,
+  pickRandomEntries,
   removeSingleOccurrence,
+  removeMultipleOccurrences,
+  computeResultsTally,
   sortEntries,
   encodeDeckToHash,
   decodeDeckFromHash,
   getCardTypographyClass,
   getCardSuitMeta,
+  sampleDeckForStage,
 } from '../js/deck.js';
 
 describe('parseEntries', () => {
@@ -166,3 +170,75 @@ describe('getCardSuitMeta and PRESETS', () => {
     }
   });
 });
+
+describe('weighted parseEntries', () => {
+  it('expands trailing *N weight syntax cleanly and clamps extreme weights', () => {
+    const raw = 'Pizza *3\nTacos\nSushi *2\nItem *0\nWild *999';
+    const parsed = parseEntries(raw);
+    assert.deepEqual(parsed.slice(0, 7), [
+      'Pizza',
+      'Pizza',
+      'Pizza',
+      'Tacos',
+      'Sushi',
+      'Sushi',
+      'Item *0',
+    ]);
+    // Wild *999 clamped to 50 copies
+    assert.equal(parsed.filter((v) => v === 'Wild').length, 50);
+  });
+});
+
+describe('pickRandomEntries & removeMultipleOccurrences', () => {
+  it('draws distinct indices without replacement up to deck size', () => {
+    const deck = ['A', 'B', 'C', 'D', 'E'];
+    const hand = pickRandomEntries(deck, 3);
+    assert.equal(hand.length, 3);
+    const uniqueIndices = new Set(hand.map((item) => item.index));
+    assert.equal(uniqueIndices.size, 3);
+    for (const item of hand) {
+      assert.equal(item.value, deck[item.index]);
+    }
+    // Asking for more than deck size clamps cleanly to deck size
+    assert.equal(pickRandomEntries(deck, 10).length, 5);
+  });
+
+  it('removes all drawn occurrences accurately without mutating input', () => {
+    const deck = ['A', 'B', 'A', 'C', 'D'];
+    const result = removeMultipleOccurrences(deck, [
+      { index: 0, value: 'A' },
+      { index: 3, value: 'C' },
+    ]);
+    assert.deepEqual(result.entries, ['B', 'A', 'D']);
+    assert.equal(result.removedValues.length, 2);
+    assert.equal(deck.length, 5);
+  });
+});
+
+describe('computeResultsTally & sampleDeckForStage', () => {
+  it('aggregates draw counts and percentages sorted descending', () => {
+    const results = [
+      { value: 'Ramen', symbol: '♠', colorClass: 'suit-navy' },
+      { value: 'Tacos', symbol: '♥', colorClass: 'suit-crimson' },
+      { value: 'Ramen', symbol: '♠', colorClass: 'suit-navy' },
+      { value: 'Ramen', symbol: '♠', colorClass: 'suit-navy' },
+    ];
+    const tally = computeResultsTally(results);
+    assert.equal(tally.length, 2);
+    assert.equal(tally[0].value, 'Ramen');
+    assert.equal(tally[0].count, 3);
+    assert.equal(tally[0].share, 75);
+    assert.equal(tally[1].value, 'Tacos');
+    assert.equal(tally[1].count, 1);
+    assert.equal(tally[1].share, 25);
+  });
+
+  it('guarantees all pinned values appear in sampled stage deck', () => {
+    const bigDeck = Array.from({ length: 40 }, (_, i) => `Card ${i + 1}`);
+    const sampled = sampleDeckForStage(bigDeck, 12, ['Card 2', 'Card 39']);
+    assert.equal(sampled.length, 12);
+    assert.ok(sampled.includes('Card 2'));
+    assert.ok(sampled.includes('Card 39'));
+  });
+});
+

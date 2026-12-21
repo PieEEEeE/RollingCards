@@ -84,16 +84,36 @@ const SUIT_META = [
 const HASH_PREFIX = 'deck=';
 const UINT32_RANGE = 0x100000000;
 
+const MAX_ENTRY_WEIGHT = 50;
+const WEIGHT_LINE_RE = /^(.+?)\s+\*(\d+)$/;
+
 /**
  * Parse newline-separated entries, trimming whitespace and dropping blanks.
+ * Supports optional inline weight syntax like "Pizza *3" (expanded 1..50 copies).
  * Preserves Unicode, emojis, special characters, and intentional duplicates.
  */
 export function parseEntries(rawText) {
   if (typeof rawText !== 'string') return [];
-  return rawText
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+  const expanded = [];
+  const lines = rawText.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    const match = WEIGHT_LINE_RE.exec(trimmed);
+    if (match) {
+      const label = match[1].trim();
+      const rawWeight = Number.parseInt(match[2], 10);
+      if (label.length > 0 && Number.isFinite(rawWeight) && rawWeight >= 1) {
+        const copies = Math.min(rawWeight, MAX_ENTRY_WEIGHT);
+        for (let k = 0; k < copies; k += 1) {
+          expanded.push(label);
+        }
+        continue;
+      }
+    }
+    expanded.push(trimmed);
+  }
+  return expanded;
 }
 
 /**
@@ -147,6 +167,21 @@ export function pickRandomEntry(entries, rng = secureRandomInt) {
 }
 
 /**
+ * Uniformly draw up to `count` distinct card slots from the deck without replacement.
+ * Returns an array of `{ index, value }` objects.
+ */
+export function pickRandomEntries(entries, count = 1, rng = secureRandomInt) {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  const targetCount = Math.max(1, Math.min(Math.floor(Number(count) || 1), entries.length));
+  if (targetCount === 1) {
+    const single = pickRandomEntry(entries, rng);
+    return single ? [single] : [];
+  }
+  const indexed = entries.map((value, index) => ({ index, value }));
+  return fisherYatesShuffle(indexed, rng).slice(0, targetCount);
+}
+
+/**
  * Remove the entry at targetIndex without mutating the input array.
  */
 export function removeEntryAt(entries, targetIndex) {
@@ -179,6 +214,62 @@ export function removeSingleOccurrence(entries, value, preferredIndex = -1) {
     return { entries: [...entries], removedValue: null };
   }
   return removeEntryAt(entries, foundIndex);
+}
+
+/**
+ * Remove multiple drawn entries (one occurrence per winner object `{ value, index }`).
+ * Returns `{ entries, removedValues }` without mutating inputs.
+ */
+export function removeMultipleOccurrences(entries, targets) {
+  if (!Array.isArray(entries) || !Array.isArray(targets) || targets.length === 0) {
+    return { entries: Array.isArray(entries) ? [...entries] : [], removedValues: [] };
+  }
+  // Remove higher indices first so lower preferred indices stay aligned
+  const ordered = [...targets].sort((a, b) => (b.index ?? -1) - (a.index ?? -1));
+  let remaining = [...entries];
+  const removedValues = [];
+  for (let i = 0; i < ordered.length; i += 1) {
+    const target = ordered[i];
+    const res = removeSingleOccurrence(remaining, target.value, target.index);
+    remaining = res.entries;
+    if (res.removedValue !== null) {
+      removedValues.push(res.removedValue);
+    }
+  }
+  return { entries: remaining, removedValues };
+}
+
+/**
+ * Aggregate draw history into a sorted leaderboard/tally with win counts and percentages.
+ */
+export function computeResultsTally(results) {
+  if (!Array.isArray(results) || results.length === 0) return [];
+  const total = results.length;
+  const counts = new Map();
+  for (let i = 0; i < results.length; i += 1) {
+    const item = results[i];
+    if (!item || typeof item.value !== 'string') continue;
+    const existing = counts.get(item.value);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(item.value, {
+        value: item.value,
+        count: 1,
+        symbol: item.symbol || '✦',
+        colorClass: item.colorClass || 'suit-crimson',
+      });
+    }
+  }
+  return Array.from(counts.values())
+    .map((row) => ({
+      ...row,
+      share: Math.round((row.count / total) * 100),
+    }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.value.localeCompare(b.value, undefined, { sensitivity: 'base', numeric: true });
+    });
 }
 
 /**
@@ -288,9 +379,9 @@ export function getCardSuitMeta(index = 0, text = '') {
 
 /**
  * Sample up to maxCount items for visual card stacks while guaranteeing
- * an optional pinned value is present when requested.
+ * optional pinned value(s) are present when requested.
  */
-export function sampleDeckForStage(entries, maxCount, pinnedValue = null) {
+export function sampleDeckForStage(entries, maxCount, pinnedValues = null) {
   if (!Array.isArray(entries) || entries.length === 0) return [];
   if (entries.length <= maxCount) {
     return [...entries];
@@ -300,8 +391,17 @@ export function sampleDeckForStage(entries, maxCount, pinnedValue = null) {
   for (let i = 0; i < maxCount; i += 1) {
     sampled.push(entries[Math.floor(i * step)]);
   }
-  if (pinnedValue !== null && !sampled.includes(pinnedValue)) {
-    sampled[sampled.length - 1] = pinnedValue;
+  const pins = Array.isArray(pinnedValues)
+    ? pinnedValues.filter((v) => v !== null && v !== undefined)
+    : pinnedValues !== null && pinnedValues !== undefined
+      ? [pinnedValues]
+      : [];
+  let replaceCursor = sampled.length - 1;
+  for (let i = 0; i < pins.length && replaceCursor >= 0; i += 1) {
+    if (!sampled.includes(pins[i])) {
+      sampled[replaceCursor] = pins[i];
+      replaceCursor -= 1;
+    }
   }
   return sampled;
 }

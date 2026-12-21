@@ -144,6 +144,39 @@ export class SoundEngine {
   }
 
   /**
+   * Soft felt-brushing swoosh for Table Wash shuffle swirls.
+   */
+  playWashBrush(intensity = 0.5) {
+    const ctx = this._ready();
+    if (!ctx || !this.noiseBuffer) return;
+    try {
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(520 + intensity * 380, now);
+      filter.frequency.linearRampToValueAtTime(980 + intensity * 340, now + 0.09);
+      filter.Q.setValueAtTime(0.9, now);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      src.start(now);
+      src.stop(now + 0.12);
+    } catch {
+      // Ignore transient Web Audio errors
+    }
+  }
+
+  /**
    * Warm major-9th arpeggio chime on winner reveal.
    */
   playWinnerChime() {

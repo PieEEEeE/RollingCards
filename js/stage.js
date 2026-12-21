@@ -1,5 +1,7 @@
 /**
  * CardStage — manages all DOM rendering and choreographed animations inside #card-stage.
+ * Supports single-card and multi-card hand draws across 4 shuffle modes:
+ * Riffle, Table Wash, Rolling Ribbon, and Interactive Fan Pick.
  * Always writes entry text via textContent to prevent XSS and guards every async step
  * with a monotonic runId so cancelled animations never trigger stale reveals.
  */
@@ -13,14 +15,21 @@ import {
 
 const MAX_FAN_CARDS = 16;
 const MAX_PICK_CARDS = 12;
-const ROLL_TOTAL_CARDS = 52;
-const ROLL_TARGET_INDEX = 44;
+const ROLL_TOTAL_CARDS = 56;
+const ROLL_TARGET_INDEX = 45;
 
 const SPEED_MULTIPLIERS = {
   fast: 0.6,
   normal: 1.0,
   suspense: 1.55,
 };
+
+function normalizeWinners(winnersInput) {
+  if (Array.isArray(winnersInput)) {
+    return winnersInput.filter(Boolean);
+  }
+  return winnersInput ? [winnersInput] : [];
+}
 
 export class CardStage {
   constructor({ stageEl, deckPillEl, sound, onStageClick, onLoadSample }) {
@@ -219,6 +228,159 @@ export class CardStage {
   }
 
   /**
+   * Compute spotlight reveal coordinates for 1..5 drawn cards so multi-card hands
+   * fan cleanly across center stage without clipping.
+   */
+  _getSpotlightPose(rankIndex, totalWinners, cardWidth = 156) {
+    if (totalWinners <= 1) {
+      return { x: 0, y: -16, z: 70, rot: 0, scale: 1.18 };
+    }
+    const stageWidth = this.stageEl.clientWidth || 640;
+    const isNarrow = stageWidth < 520;
+    const cardScale =
+      totalWinners === 2
+        ? isNarrow
+          ? 0.94
+          : 1.06
+        : totalWinners === 3
+          ? isNarrow
+            ? 0.84
+            : 0.96
+          : isNarrow
+            ? 0.7
+            : 0.84;
+    const effectiveW = cardWidth * cardScale;
+    const edgePadding = isNarrow ? 14 : 36;
+    const maxHalfSpan = Math.max(0, stageWidth / 2 - effectiveW / 2 - edgePadding);
+    const desiredStep = effectiveW * (totalWinners >= 4 ? 0.78 : 0.96);
+    const desiredHalfSpan = (desiredStep * (totalWinners - 1)) / 2;
+    const actualHalfSpan = Math.min(desiredHalfSpan, maxHalfSpan);
+
+    const t = (rankIndex / (totalWinners - 1)) * 2 - 1; // -1 .. +1
+    const x = t * actualHalfSpan;
+    const rot = t * (totalWinners >= 4 ? 7 : 5);
+    const y = -12 + Math.pow(t, 2) * 14;
+    return { x, y, z: 65 + rankIndex * 4, rot, scale: cardScale };
+  }
+
+  /**
+   * Build the stage deck for Riffle / Wash, placing all drawn winners cleanly at the top slots.
+   */
+  _buildStageDeckForWinners(entries, winners, backStyle) {
+    const pinnedValues = winners.map((w) => w.value);
+    const stageCards = sampleDeckForStage(entries, MAX_FAN_CARDS, pinnedValues);
+    const minCards = Math.max(stageCards.length, Math.min(entries.length, 10), winners.length);
+    const displayList = [...stageCards];
+    while (displayList.length < minCards) {
+      displayList.push(entries[displayList.length % entries.length]);
+    }
+
+    // Reserve the final `winners.length` slots for the drawn winners
+    const firstWinnerSlot = displayList.length - winners.length;
+    for (let k = 0; k < winners.length; k += 1) {
+      displayList[firstWinnerSlot + k] = winners[k].value;
+    }
+
+    const anchor = document.createElement('div');
+    anchor.className = 'card-deck-anchor';
+
+    const cardEls = displayList.map((text, i) => {
+      const winnerRank = i >= firstWinnerSlot ? i - firstWinnerSlot : -1;
+      const winObj = winnerRank >= 0 ? winners[winnerRank] : null;
+      const suitMeta = getCardSuitMeta(winObj ? winObj.index : i, text);
+      const card = this.createCardElement(text, suitMeta, {
+        faceDown: false,
+        backStyle,
+        displayIndex: winObj ? winObj.index + 1 : i + 1,
+      });
+      anchor.appendChild(card);
+      return card;
+    });
+
+    this.stageEl.appendChild(anchor);
+    const measuredWidth = cardEls[0]?.offsetWidth || 156;
+    cardEls.forEach((card, i) => {
+      const pose = this._getFanPose(i, displayList.length, { cardWidth: measuredWidth });
+      card.style.zIndex = String(i + 1);
+      card.style.transform = `translate3d(${pose.x}px, ${pose.y}px, 0) rotateZ(${pose.rot}deg)`;
+    });
+
+    const winnerCards = cardEls.slice(firstWinnerSlot);
+    return { anchor, cardEls, winnerCards, firstWinnerSlot, measuredWidth };
+  }
+
+  /**
+   * Shared spotlight deal & staggered 3D reveal for Riffle and Table Wash modes.
+   */
+  async _spotlightAndFlipWinners(
+    entries,
+    cardEls,
+    winnerCards,
+    measuredWidth,
+    { scale, reduced, runId },
+  ) {
+    const winnerSet = new Set(winnerCards);
+    if (reduced) {
+      cardEls.forEach((c) => {
+        c.style.transition = 'transform 220ms ease, opacity 220ms ease';
+        if (!winnerSet.has(c)) {
+          c.style.opacity = '0.22';
+          c.style.transform = 'translate3d(0, 0, -20px) scale(0.88)';
+        }
+      });
+      winnerCards.forEach((wc, idx) => {
+        const spot = this._getSpotlightPose(idx, winnerCards.length, measuredWidth);
+        wc.style.zIndex = String(60 + idx);
+        wc.style.transform = `translate3d(${spot.x}px, ${spot.y}px, ${spot.z}px) rotateZ(${spot.rot}deg) scale(${spot.scale})`;
+        this._setCardFaceDown(wc, false);
+        wc.classList.add('is-revealed');
+      });
+      this.sound.playCardFlip();
+      return this._wait(360, runId);
+    }
+
+    // Spread background cards & glide drawn winner(s) into spotlight hand
+    cardEls.forEach((card, i) => {
+      if (!winnerSet.has(card)) {
+        const pose = this._getFanPose(i, cardEls.length, {
+          spreadFactor: 0.78,
+          cardWidth: measuredWidth,
+        });
+        card.style.transition = `transform ${Math.round(420 * scale)}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${Math.round(380 * scale)}ms ease`;
+        card.style.opacity = '0.36';
+        card.style.transform = `translate3d(${pose.x}px, ${pose.y + 22}px, -28px) rotateZ(${pose.rot * 0.75}deg) scale(0.88)`;
+      }
+    });
+
+    winnerCards.forEach((wc, idx) => {
+      const spot = this._getSpotlightPose(idx, winnerCards.length, measuredWidth);
+      wc.style.zIndex = String(60 + idx);
+      wc.style.transition = `transform ${Math.round(430 * scale)}ms cubic-bezier(0.16, 1, 0.3, 1)`;
+      wc.style.transform = `translate3d(${spot.x}px, ${spot.y}px, ${spot.z}px) rotateZ(${spot.rot}deg) scale(${spot.scale})`;
+    });
+
+    this._updateDeckPill(entries.length, cardEls.length, 'revealing…');
+    if (!(await this._wait(440 * scale, runId))) return false;
+
+    // Flip each winning card face-up with a crisp staggered cadence
+    const flipStagger = winnerCards.length > 1 ? Math.round(170 * scale) : 0;
+    for (let idx = 0; idx < winnerCards.length; idx += 1) {
+      const wc = winnerCards[idx];
+      this._setCardFaceDown(wc, false);
+      this.sound.playCardFlip();
+      window.setTimeout(() => {
+        if (runId !== this.currentRunId) return;
+        wc.classList.add('is-revealed');
+      }, Math.round(240 * scale));
+      if (idx < winnerCards.length - 1) {
+        if (!(await this._wait(flipStagger, runId))) return false;
+      }
+    }
+
+    return this._wait(520 * scale, runId);
+  }
+
+  /**
    * Render the idle deck fan (or empty deck placeholder).
    */
   renderIdle(entries, { backStyle = 'crimson' } = {}) {
@@ -286,71 +448,39 @@ export class CardStage {
   }
 
   /**
-   * Animation 1 — Choreographed 3D Riffle Shuffle & Spotlight Reveal.
+   * Animation 1 — Choreographed 3D Riffle Shuffle & Spotlight Reveal (1..5 cards).
    */
   async playRiffle(
     entries,
-    winner,
+    winnersInput,
     { backStyle = 'crimson', speed = 'normal', reducedMotion = false } = {},
   ) {
     this.cancel();
     const runId = this.currentRunId;
     const scale = this._speedScale(speed);
     const reduced = Boolean(reducedMotion);
+    const winners = normalizeWinners(winnersInput);
+    if (winners.length === 0) return { cancelled: true };
 
     this.stageEl.replaceChildren();
-    const stageCards = sampleDeckForStage(entries, MAX_FAN_CARDS, winner.value);
-    const cardCount = Math.max(stageCards.length, Math.min(entries.length, 10));
-    const displayList = [...stageCards];
-    while (displayList.length < cardCount) {
-      displayList.push(entries[displayList.length % entries.length]);
-    }
-    // Guarantee winner occupies the final top slot for a dramatic deal
-    const winSlotIndex = displayList.length - 1;
-    displayList[winSlotIndex] = winner.value;
-
-    const anchor = document.createElement('div');
-    anchor.className = 'card-deck-anchor';
-    const cardEls = displayList.map((text, i) => {
-      const suitMeta = getCardSuitMeta(i === winSlotIndex ? winner.index : i, text);
-      const card = this.createCardElement(text, suitMeta, {
-        faceDown: false,
-        backStyle,
-        displayIndex: i === winSlotIndex ? winner.index + 1 : i + 1,
-      });
-      anchor.appendChild(card);
-      return card;
-    });
-
-    this.stageEl.appendChild(anchor);
-    const measuredWidth = cardEls[0]?.offsetWidth || null;
-    cardEls.forEach((card, i) => {
-      const pose = this._getFanPose(i, displayList.length, { cardWidth: measuredWidth });
-      card.style.zIndex = String(i + 1);
-      card.style.transform = `translate3d(${pose.x}px, ${pose.y}px, 0) rotateZ(${pose.rot}deg)`;
-    });
+    const { cardEls, winnerCards, measuredWidth } = this._buildStageDeckForWinners(
+      entries,
+      winners,
+      backStyle,
+    );
     this._updateDeckPill(entries.length, cardEls.length, 'shuffling…');
 
-    const winnerCard = cardEls[winSlotIndex];
-
     if (reduced) {
-      cardEls.forEach((c, idx) => {
-        c.style.transition = 'transform 260ms ease, opacity 260ms ease';
-        if (idx !== winSlotIndex) {
-          c.style.opacity = '0.25';
-          c.style.transform = 'translate3d(0, 0, -20px) scale(0.9)';
-        } else {
-          c.style.zIndex = '50';
-          c.style.transform = 'translate3d(0, -10px, 40px) scale(1.12)';
-          c.classList.add('is-revealed');
-        }
-      });
-      this.sound.playCardFlip();
-      if (!(await this._wait(360, runId))) return { cancelled: true };
-      return { winner };
+      const ok = await this._spotlightAndFlipWinners(
+        entries,
+        cardEls,
+        winnerCards,
+        measuredWidth,
+        { scale, reduced: true, runId },
+      );
+      return ok ? { winners, winner: winners[0] } : { cancelled: true };
     }
 
-    // Wait for initial fan state to paint before starting CSS transitions
     if (!(await this._nextFrame(runId))) return { cancelled: true };
 
     // Phase 1: Gather to center stack & flip face-down
@@ -363,9 +493,8 @@ export class CardStage {
     this.sound.playCardFlick(-0.3);
     if (!(await this._wait(440 * scale, runId))) return { cancelled: true };
 
-    const cardWidth = measuredWidth || cardEls[0]?.getBoundingClientRect().width || 156;
     const stageWidth = this.stageEl.clientWidth || 640;
-    const splitX = Math.min(Math.max(88, cardWidth * 0.82), Math.max(78, stageWidth * 0.24));
+    const splitX = Math.min(Math.max(88, measuredWidth * 0.82), Math.max(78, stageWidth * 0.24));
 
     // Phase 2: Two crisp riffle interleave passes
     const totalPasses = cardEls.length >= 2 ? 2 : 1;
@@ -403,7 +532,7 @@ export class CardStage {
           card.style.zIndex = String(idx + 1);
           card.style.transition = `transform ${Math.round(160 * scale)}ms cubic-bezier(0.22, 1, 0.36, 1)`;
           card.style.transform = `translate3d(${jitterX}px, ${-30 - idx * 0.45}px, ${idx * 2}px) rotateZ(${jitterRot}deg)`;
-          this.sound.playCardFlick((idx / interleaved.length) - 0.5);
+          this.sound.playCardFlick(idx / interleaved.length - 0.5);
         }, delay);
 
         window.setTimeout(() => {
@@ -431,44 +560,134 @@ export class CardStage {
       }
     }
 
-    // Phase 3: Spread slightly and glide winner forward to spotlight
-    winnerCard.style.zIndex = '60';
-    cardEls.forEach((card, i) => {
-      if (card === winnerCard) {
-        card.style.transition = `transform ${Math.round(430 * scale)}ms cubic-bezier(0.16, 1, 0.3, 1)`;
-        card.style.transform = 'translate3d(0px, -16px, 70px) rotateZ(0deg) scale(1.18)';
-      } else {
-        const pose = this._getFanPose(i, cardEls.length, { spreadFactor: 0.78, cardWidth });
-        card.style.transition = `transform ${Math.round(420 * scale)}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${Math.round(380 * scale)}ms ease`;
-        card.style.opacity = '0.4';
-        card.style.transform = `translate3d(${pose.x}px, ${pose.y + 18}px, -24px) rotateZ(${pose.rot * 0.75}deg) scale(0.9)`;
-      }
-    });
-    this._updateDeckPill(entries.length, cardEls.length, 'revealing…');
-    if (!(await this._wait(440 * scale, runId))) return { cancelled: true };
-
-    // Phase 4: 3D Flip Reveal
-    this._setCardFaceDown(winnerCard, false);
-    this.sound.playCardFlip();
-    if (!(await this._wait(360 * scale, runId))) return { cancelled: true };
-    winnerCard.classList.add('is-revealed');
-    if (!(await this._wait(420 * scale, runId))) return { cancelled: true };
-
-    return { winner };
+    const ok = await this._spotlightAndFlipWinners(
+      entries,
+      cardEls,
+      winnerCards,
+      measuredWidth,
+      { scale, reduced: false, runId },
+    );
+    return ok ? { winners, winner: winners[0] } : { cancelled: true };
   }
 
   /**
-   * Animation 2 — Horizontal Rolling Ribbon with brass center pointers & easing ticks.
+   * Animation 2 — Casino Table Wash: cards scatter & swirl organically across the felt,
+   * gather back into a tidy stack, and flip the winning hand in 3D.
    */
-  playRoll(
+  async playWash(
     entries,
-    winner,
+    winnersInput,
     { backStyle = 'crimson', speed = 'normal', reducedMotion = false } = {},
   ) {
     this.cancel();
     const runId = this.currentRunId;
     const scale = this._speedScale(speed);
     const reduced = Boolean(reducedMotion);
+    const winners = normalizeWinners(winnersInput);
+    if (winners.length === 0) return { cancelled: true };
+
+    this.stageEl.replaceChildren();
+    const { cardEls, winnerCards, measuredWidth } = this._buildStageDeckForWinners(
+      entries,
+      winners,
+      backStyle,
+    );
+    this._updateDeckPill(entries.length, cardEls.length, 'washing deck…');
+
+    if (reduced) {
+      const ok = await this._spotlightAndFlipWinners(
+        entries,
+        cardEls,
+        winnerCards,
+        measuredWidth,
+        { scale, reduced: true, runId },
+      );
+      return ok ? { winners, winner: winners[0] } : { cancelled: true };
+    }
+
+    if (!(await this._nextFrame(runId))) return { cancelled: true };
+
+    // Phase 1: Flip face-down & gather briefly
+    cardEls.forEach((card, i) => {
+      card.style.transition = `transform ${Math.round(300 * scale)}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+      card.style.transform = `translate3d(0px, ${-i * 0.6}px, ${i}px) rotateZ(0deg)`;
+      this._setCardFaceDown(card, true);
+    });
+    this.sound.playCardFlick(-0.2);
+    if (!(await this._wait(360 * scale, runId))) return { cancelled: true };
+
+    // Compute safe oval wash bounds inside the card stage
+    const stageWidth = this.stageEl.clientWidth || 640;
+    const stageHeight = this.stageEl.clientHeight || 400;
+    const cardHeight = measuredWidth * 1.4;
+    const radiusX = Math.max(60, Math.min(240, stageWidth / 2 - measuredWidth * 0.72));
+    const radiusY = Math.max(36, Math.min(110, stageHeight / 2 - cardHeight * 0.62));
+
+    // Seed each card with an initial orbital angle and ring radius
+    const orbitSeeds = cardEls.map((_, i) => ({
+      angle: (i / cardEls.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.45,
+      ring: 0.42 + ((i % 3) * 0.24) + Math.random() * 0.12,
+      spin: (Math.random() - 0.5) * 86,
+    }));
+
+    // Phase 2: Three swirling casino-wash passes across the felt
+    const swirlPasses = [
+      { angleDelta: 0, dur: 420, brush: 0.45 },
+      { angleDelta: Math.PI * 0.72, dur: 460, brush: 0.85 },
+      { angleDelta: Math.PI * 1.45, dur: 430, brush: 0.65 },
+    ];
+
+    for (let p = 0; p < swirlPasses.length; p += 1) {
+      const pass = swirlPasses[p];
+      this.sound.playWashBrush(pass.brush);
+      cardEls.forEach((card, i) => {
+        const seed = orbitSeeds[i];
+        const theta = seed.angle + pass.angleDelta + (p > 0 ? (Math.random() - 0.5) * 0.35 : 0);
+        const rFactor = p === 2 ? seed.ring * 0.75 : seed.ring;
+        const x = Math.cos(theta) * radiusX * rFactor;
+        const y = Math.sin(theta) * radiusY * rFactor;
+        const rot = seed.spin + pass.angleDelta * 36 * (i % 2 === 0 ? 1 : -1);
+        card.style.zIndex = String(((i + p * 5) % cardEls.length) + 1);
+        card.style.transition = `transform ${Math.round(pass.dur * scale)}ms cubic-bezier(0.37, 0, 0.25, 1)`;
+        card.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, ${i}px) rotateZ(${rot.toFixed(1)}deg)`;
+      });
+      if (!(await this._wait(pass.dur * scale, runId))) return { cancelled: true };
+    }
+
+    // Phase 3: Gather & square up the washed deck
+    this.sound.playCardFlick(0.15);
+    cardEls.forEach((card, i) => {
+      card.style.zIndex = String(i + 1);
+      card.style.transition = `transform ${Math.round(360 * scale)}ms cubic-bezier(0.16, 1, 0.3, 1)`;
+      card.style.transform = `translate3d(0px, ${-i * 0.6}px, ${i}px) rotateZ(0deg)`;
+    });
+    if (!(await this._wait(390 * scale, runId))) return { cancelled: true };
+
+    const ok = await this._spotlightAndFlipWinners(
+      entries,
+      cardEls,
+      winnerCards,
+      measuredWidth,
+      { scale, reduced: false, runId },
+    );
+    return ok ? { winners, winner: winners[0] } : { cancelled: true };
+  }
+
+  /**
+   * Animation 3 — Horizontal Rolling Ribbon with brass center pointers & easing ticks.
+   * Supports landing cleanly on 1..5 winning cards centered beneath the pointer.
+   */
+  playRoll(
+    entries,
+    winnersInput,
+    { backStyle = 'crimson', speed = 'normal', reducedMotion = false } = {},
+  ) {
+    this.cancel();
+    const runId = this.currentRunId;
+    const scale = this._speedScale(speed);
+    const reduced = Boolean(reducedMotion);
+    const winners = normalizeWinners(winnersInput);
+    if (winners.length === 0) return Promise.resolve({ cancelled: true });
 
     this.stageEl.replaceChildren();
 
@@ -489,7 +708,7 @@ export class CardStage {
     const track = document.createElement('div');
     track.className = 'roll-track';
 
-    // Build a varied non-repeating ribbon sequence with winner placed at ROLL_TARGET_INDEX
+    // Build a varied ribbon sequence with the winning cluster centered at ROLL_TARGET_INDEX
     const ribbonEntries = [];
     let pool = fisherYatesShuffle(entries);
     while (ribbonEntries.length < ROLL_TOTAL_CARDS) {
@@ -497,7 +716,6 @@ export class CardStage {
         pool = fisherYatesShuffle(entries);
       }
       const next = pool.pop();
-      // Avoid immediate duplicate adjacency when deck has >= 2 items
       if (
         entries.length > 1 &&
         ribbonEntries.length > 0 &&
@@ -507,19 +725,27 @@ export class CardStage {
       }
       ribbonEntries.push(next);
     }
-    ribbonEntries[ROLL_TARGET_INDEX] = winner.value;
-    if (entries.length > 1 && ribbonEntries[ROLL_TARGET_INDEX - 1] === winner.value) {
-      const alt = entries.find((item) => item !== winner.value);
-      if (alt) ribbonEntries[ROLL_TARGET_INDEX - 1] = alt;
+
+    const clusterStart = ROLL_TARGET_INDEX - Math.floor((winners.length - 1) / 2);
+    const clusterIndices = new Set();
+    for (let k = 0; k < winners.length; k += 1) {
+      const slot = clusterStart + k;
+      ribbonEntries[slot] = winners[k].value;
+      clusterIndices.add(slot);
+    }
+    if (entries.length > 1 && clusterStart > 0 && ribbonEntries[clusterStart - 1] === winners[0].value) {
+      const alt = entries.find((item) => item !== winners[0].value);
+      if (alt) ribbonEntries[clusterStart - 1] = alt;
     }
 
     const cardEls = ribbonEntries.map((text, i) => {
-      const isTarget = i === ROLL_TARGET_INDEX;
-      const suitMeta = getCardSuitMeta(isTarget ? winner.index : i, text);
+      const isWinnerSlot = clusterIndices.has(i);
+      const winObj = isWinnerSlot ? winners[i - clusterStart] : null;
+      const suitMeta = getCardSuitMeta(winObj ? winObj.index : i, text);
       const card = this.createCardElement(text, suitMeta, {
         faceDown: false,
         backStyle,
-        displayIndex: isTarget ? winner.index + 1 : (i % entries.length) + 1,
+        displayIndex: winObj ? winObj.index + 1 : (i % entries.length) + 1,
       });
       track.appendChild(card);
       return card;
@@ -530,7 +756,6 @@ export class CardStage {
     this._updateDeckPill(entries.length, entries.length, 'rolling…');
 
     return new Promise((resolve) => {
-      // Measure rendered card step cleanly on next frame
       requestAnimationFrame(() => {
         if (runId !== this.currentRunId) {
           resolve({ cancelled: true });
@@ -543,16 +768,17 @@ export class CardStage {
         const step = secondRect ? secondRect.left - firstRect.left : cardWidth + 14;
         const viewportCenter = viewportRect.width / 2;
 
-        const targetCardCenter = ROLL_TARGET_INDEX * step + cardWidth / 2;
+        // Center midpoint of winning cluster directly beneath brass pointers
+        const clusterMidIndex = clusterStart + (winners.length - 1) / 2;
+        const targetCenter = clusterMidIndex * step + cardWidth / 2;
         const startOffset = viewportCenter - (2 * step + cardWidth / 2);
-        const endOffset = viewportCenter - targetCardCenter;
-        // Subtle authentic overshoot/landing variance that settles smoothly
+        const endOffset = viewportCenter - targetCenter;
         const jitter = (Math.random() - 0.5) * cardWidth * 0.2;
 
         if (reduced) {
           track.style.transform = `translate3d(${endOffset}px, 0, 0)`;
           cardEls.forEach((c, idx) => {
-            if (idx === ROLL_TARGET_INDEX) {
+            if (clusterIndices.has(idx)) {
               c.classList.add('is-winner-landed', 'is-revealed');
             } else {
               c.classList.add('is-dimmed');
@@ -560,7 +786,7 @@ export class CardStage {
           });
           this.sound.playCardFlip();
           this._wait(360, runId).then((ok) => {
-            resolve(ok ? { winner } : { cancelled: true });
+            resolve(ok ? { winners, winner: winners[0] } : { cancelled: true });
           });
           return;
         }
@@ -576,7 +802,6 @@ export class CardStage {
           }
           const elapsed = now - startTime;
           const t = Math.min(1, elapsed / duration);
-          // Quintic ease-out for crisp wheel-like suspense slowdown
           const eased = 1 - Math.pow(1 - t, 5);
           const settleBlend = t > 0.88 ? (t - 0.88) / 0.12 : 0;
           const appliedJitter = jitter * (1 - settleBlend);
@@ -596,15 +821,15 @@ export class CardStage {
             this.activeRafId = null;
             track.style.transform = `translate3d(${endOffset}px, 0, 0)`;
             cardEls.forEach((c, idx) => {
-              if (idx === ROLL_TARGET_INDEX) {
+              if (clusterIndices.has(idx)) {
                 c.classList.add('is-winner-landed', 'is-revealed');
               } else {
                 c.classList.add('is-dimmed');
               }
             });
             this.sound.playCardFlip();
-            this._wait(480 * scale, runId).then((ok) => {
-              resolve(ok ? { winner } : { cancelled: true });
+            this._wait(520 * scale, runId).then((ok) => {
+              resolve(ok ? { winners, winner: winners[0] } : { cancelled: true });
             });
           }
         };
@@ -616,12 +841,19 @@ export class CardStage {
   }
 
   /**
-   * Animation 3 — Interactive Fan Pick: shuffles face-down and waits for user pick.
+   * Animation 4 — Interactive Fan Pick: shuffles face-down and lets the user pick 1..5 cards.
    */
   async playFanPick(
     entries,
     preShuffledDeck,
-    { backStyle = 'crimson', speed = 'normal', reducedMotion = false, onAwaitPick } = {},
+    {
+      backStyle = 'crimson',
+      speed = 'normal',
+      reducedMotion = false,
+      drawCount = 1,
+      onAwaitPick,
+      onPickProgress,
+    } = {},
   ) {
     this.cancel();
     const runId = this.currentRunId;
@@ -631,18 +863,20 @@ export class CardStage {
     this.stageEl.replaceChildren();
 
     const pickCount = Math.min(entries.length, MAX_PICK_CARDS);
-    const assignedValues = preShuffledDeck.slice(0, pickCount);
+    const targetPicks = Math.max(1, Math.min(drawCount, pickCount));
+    const assignedItems = preShuffledDeck.slice(0, pickCount);
 
     const anchor = document.createElement('div');
     anchor.className = 'card-deck-anchor';
 
-    const cardEls = assignedValues.map((value, slotIdx) => {
-      const originalIndex = entries.indexOf(value);
-      const suitMeta = getCardSuitMeta(originalIndex >= 0 ? originalIndex : slotIdx, value);
+    const cardEls = assignedItems.map((item, slotIdx) => {
+      const value = typeof item === 'object' ? item.value : item;
+      const originalIndex = typeof item === 'object' ? item.index : Math.max(0, entries.indexOf(value));
+      const suitMeta = getCardSuitMeta(originalIndex, value);
       const card = this.createCardElement(value, suitMeta, {
         faceDown: false,
         backStyle,
-        displayIndex: originalIndex >= 0 ? originalIndex + 1 : slotIdx + 1,
+        displayIndex: originalIndex + 1,
         asButton: true,
         ariaLabel: `Pick mystery card ${slotIdx + 1}`,
         extraClasses: ['is-interactive'],
@@ -652,7 +886,7 @@ export class CardStage {
     });
 
     this.stageEl.appendChild(anchor);
-    const measuredWidth = cardEls[0]?.offsetWidth || null;
+    const measuredWidth = cardEls[0]?.offsetWidth || 152;
     cardEls.forEach((card, slotIdx) => {
       const pose = this._getFanPose(slotIdx, pickCount, { cardWidth: measuredWidth });
       card.style.zIndex = String(slotIdx + 1);
@@ -672,12 +906,11 @@ export class CardStage {
       if (!(await this._wait(390 * scale, runId))) return { cancelled: true };
 
       // Quick single riffle cut
-      const cardW = measuredWidth || cardEls[0]?.getBoundingClientRect().width || 152;
       const mid = Math.ceil(cardEls.length / 2);
       cardEls.forEach((card, i) => {
         const dir = i < mid ? -1 : 1;
         card.style.transition = `transform ${Math.round(220 * scale)}ms ease-out`;
-        card.style.transform = `translate3d(${dir * Math.min(115, cardW * 0.62)}px, ${-i * 0.8}px, ${i}px) rotateZ(${dir * 7}deg)`;
+        card.style.transform = `translate3d(${dir * Math.min(115, measuredWidth * 0.62)}px, ${-i * 0.8}px, ${i}px) rotateZ(${dir * 7}deg)`;
       });
       this.sound.playCardFlick(0.25);
       if (!(await this._wait(260 * scale, runId))) return { cancelled: true };
@@ -690,7 +923,7 @@ export class CardStage {
       cardEls.forEach((card) => this._setCardFaceDown(card, true));
     }
 
-    // Fan cards out for selection
+    // Fan cards out for interactive selection
     cardEls.forEach((card, i) => {
       const pose = this._getFanPose(i, pickCount, { spreadFactor: 1.05, cardWidth: measuredWidth });
       card.style.transition = `transform ${Math.round(380 * scale)}ms cubic-bezier(0.16, 1, 0.3, 1), opacity 250ms ease`;
@@ -699,85 +932,148 @@ export class CardStage {
       card.classList.add('is-pickable');
     });
 
-    this._updateDeckPill(entries.length, pickCount, 'pick any card');
-    if (typeof onAwaitPick === 'function') onAwaitPick();
+    this._updateDeckPill(
+      entries.length,
+      pickCount,
+      targetPicks > 1 ? `pick ${targetPicks} cards` : 'pick any card',
+    );
+    if (typeof onAwaitPick === 'function') onAwaitPick(targetPicks);
 
     return new Promise((resolve) => {
-      let chosen = false;
+      const pickedSlots = [];
+      const pickedSet = new Set();
+      let finishing = false;
 
-      const selectSlot = async (slotIdx) => {
-        if (chosen || runId !== this.currentRunId) return;
-        chosen = true;
+      const finishHand = async () => {
+        finishing = true;
         this.pickHandler = null;
-
-        const chosenValue = assignedValues[slotIdx];
-        const chosenCard = cardEls[slotIdx];
-        const originalIndex = Math.max(0, entries.indexOf(chosenValue));
+        const winners = pickedSlots.map((slotIdx) => {
+          const item = assignedItems[slotIdx];
+          return typeof item === 'object'
+            ? { index: item.index, value: item.value }
+            : { index: Math.max(0, entries.indexOf(item)), value: item };
+        });
 
         cardEls.forEach((card, i) => {
           card.classList.remove('is-pickable');
           card.disabled = true;
-          if (i === slotIdx) {
-            card.style.zIndex = '60';
-            card.style.transition = `transform ${Math.round(420 * scale)}ms cubic-bezier(0.16, 1, 0.3, 1)`;
-            card.style.transform = 'translate3d(0px, -16px, 70px) rotateZ(0deg) scale(1.18)';
-          } else {
-            const pose = this._getFanPose(i, pickCount, { spreadFactor: 1.08, cardWidth: measuredWidth });
-            card.style.opacity = '0.32';
+          if (!pickedSet.has(i)) {
+            const pose = this._getFanPose(i, pickCount, {
+              spreadFactor: 1.08,
+              cardWidth: measuredWidth,
+            });
+            card.style.opacity = '0.3';
             card.style.transform = `translate3d(${pose.x}px, ${pose.y + 24}px, -24px) rotateZ(${pose.rot * 0.8}deg) scale(0.88)`;
           }
         });
 
+        pickedSlots.forEach((slotIdx, rankIdx) => {
+          const card = cardEls[slotIdx];
+          const spot = this._getSpotlightPose(rankIdx, pickedSlots.length, measuredWidth);
+          card.style.zIndex = String(60 + rankIdx);
+          card.style.transition = `transform ${Math.round(420 * scale)}ms cubic-bezier(0.16, 1, 0.3, 1)`;
+          card.style.transform = `translate3d(${spot.x}px, ${spot.y}px, ${spot.z}px) rotateZ(${spot.rot}deg) scale(${spot.scale})`;
+        });
+
         this._updateDeckPill(entries.length, pickCount, 'revealing…');
-        if (!(await this._wait(reduced ? 80 : 380 * scale, runId))) {
+        if (!(await this._wait(reduced ? 180 : 520 * scale, runId))) {
           resolve({ cancelled: true });
           return;
         }
+        resolve({ winners, winner: winners[0] });
+      };
 
+      const selectSlot = async (slotIdx) => {
+        if (finishing || pickedSet.has(slotIdx) || runId !== this.currentRunId) return;
+        pickedSet.add(slotIdx);
+        pickedSlots.push(slotIdx);
+
+        const item = assignedItems[slotIdx];
+        const chosenValue = typeof item === 'object' ? item.value : item;
+        const chosenCard = cardEls[slotIdx];
+        const pose = this._getFanPose(slotIdx, pickCount, {
+          spreadFactor: 1.05,
+          cardWidth: measuredWidth,
+        });
+
+        chosenCard.classList.remove('is-pickable');
+        chosenCard.disabled = true;
+        chosenCard.style.zIndex = String(50 + pickedSlots.length);
+        chosenCard.style.transition = `transform ${Math.round(340 * scale)}ms cubic-bezier(0.16, 1, 0.3, 1)`;
+        const liftY = targetPicks > 1 ? pose.y - 54 : pose.y - 34;
+        const liftScale = targetPicks > 1 ? 0.96 : 1.08;
+        chosenCard.style.transform = `translate3d(${pose.x}px, ${liftY}px, 44px) rotateZ(${pose.rot * 0.45}deg) scale(${liftScale})`;
         this._setCardFaceDown(chosenCard, false);
         chosenCard.setAttribute('aria-label', `Revealed card: ${chosenValue}`);
         this.sound.playCardFlip();
-        if (!(await this._wait(reduced ? 120 : 380 * scale, runId))) {
-          resolve({ cancelled: true });
+        window.setTimeout(() => {
+          if (runId !== this.currentRunId) return;
+          chosenCard.classList.add('is-revealed');
+        }, Math.round(220 * scale));
+
+        if (pickedSlots.length < targetPicks) {
+          const remaining = targetPicks - pickedSlots.length;
+          this._updateDeckPill(
+            entries.length,
+            pickCount,
+            `${remaining} more ${remaining === 1 ? 'card' : 'cards'} to pick`,
+          );
+          if (typeof onPickProgress === 'function') {
+            onPickProgress(pickedSlots.length, targetPicks);
+          }
           return;
         }
 
-        chosenCard.classList.add('is-revealed');
-        if (!(await this._wait(reduced ? 160 : 420 * scale, runId))) {
+        if (!(await this._wait(reduced ? 100 : 280 * scale, runId))) {
           resolve({ cancelled: true });
           return;
         }
-
-        resolve({ winner: { index: originalIndex, value: chosenValue } });
+        await finishHand();
       };
 
       this.pickHandler = (slotIdx) => {
-        const safeIdx =
-          Number.isInteger(slotIdx) && slotIdx >= 0 && slotIdx < cardEls.length
-            ? slotIdx
-            : Math.floor(Math.random() * cardEls.length);
-        selectSlot(safeIdx);
+        if (finishing) return;
+        if (
+          Number.isInteger(slotIdx) &&
+          slotIdx >= 0 &&
+          slotIdx < cardEls.length &&
+          !pickedSet.has(slotIdx)
+        ) {
+          selectSlot(slotIdx);
+          return;
+        }
+        const available = [];
+        for (let i = 0; i < cardEls.length; i += 1) {
+          if (!pickedSet.has(i)) available.push(i);
+        }
+        if (available.length > 0) {
+          const randomChoice = available[Math.floor(Math.random() * available.length)];
+          selectSlot(randomChoice);
+        }
       };
 
       cardEls.forEach((card, slotIdx) => {
-        const pose = this._getFanPose(slotIdx, pickCount, { spreadFactor: 1.05, cardWidth: measuredWidth });
+        const pose = this._getFanPose(slotIdx, pickCount, {
+          spreadFactor: 1.05,
+          cardWidth: measuredWidth,
+        });
         card.addEventListener('mouseenter', () => {
-          if (chosen) return;
+          if (finishing || pickedSet.has(slotIdx)) return;
           card.style.zIndex = '45';
           card.style.transform = `translate3d(${pose.x}px, ${pose.y - 26}px, 28px) rotateZ(${pose.rot * 0.8}deg) scale(1.06)`;
         });
         card.addEventListener('mouseleave', () => {
-          if (chosen) return;
+          if (finishing || pickedSet.has(slotIdx)) return;
           card.style.zIndex = String(slotIdx + 1);
           card.style.transform = `translate3d(${pose.x}px, ${pose.y}px, 0) rotateZ(${pose.rot}deg)`;
         });
         card.addEventListener('focus', () => {
-          if (chosen) return;
+          if (finishing || pickedSet.has(slotIdx)) return;
           card.style.zIndex = '45';
           card.style.transform = `translate3d(${pose.x}px, ${pose.y - 24}px, 28px) rotateZ(${pose.rot * 0.8}deg) scale(1.06)`;
         });
         card.addEventListener('blur', () => {
-          if (chosen) return;
+          if (finishing || pickedSet.has(slotIdx)) return;
           card.style.zIndex = String(slotIdx + 1);
           card.style.transform = `translate3d(${pose.x}px, ${pose.y}px, 0) rotateZ(${pose.rot}deg)`;
         });

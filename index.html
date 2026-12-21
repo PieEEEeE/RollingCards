@@ -185,6 +185,48 @@
                   </div>
                 </div>
 
+                <div class="setting-group">
+                  <span class="setting-label">Table Felt</span>
+                  <div class="felt-swatches" role="group" aria-label="Table felt theme">
+                    <button
+                      type="button"
+                      class="swatch-btn is-active"
+                      data-felt-theme="emerald"
+                      aria-pressed="true"
+                    >
+                      <span class="felt-chip felt-emerald" aria-hidden="true"></span>
+                      Emerald
+                    </button>
+                    <button
+                      type="button"
+                      class="swatch-btn"
+                      data-felt-theme="midnight"
+                      aria-pressed="false"
+                    >
+                      <span class="felt-chip felt-midnight" aria-hidden="true"></span>
+                      Midnight
+                    </button>
+                    <button
+                      type="button"
+                      class="swatch-btn"
+                      data-felt-theme="burgundy"
+                      aria-pressed="false"
+                    >
+                      <span class="felt-chip felt-burgundy" aria-hidden="true"></span>
+                      Burgundy
+                    </button>
+                    <button
+                      type="button"
+                      class="swatch-btn"
+                      data-felt-theme="walnut"
+                      aria-pressed="false"
+                    >
+                      <span class="felt-chip felt-walnut" aria-hidden="true"></span>
+                      Walnut
+                    </button>
+                  </div>
+                </div>
+
                 <label class="setting-toggle-row" for="toggle-confetti">
                   <span>Celebration confetti</span>
                   <input id="toggle-confetti" type="checkbox" class="toggle-input" checked />
@@ -277,6 +319,20 @@
               Riffle
             </button>
             <button
+              id="mode-wash"
+              type="button"
+              class="mode-btn"
+              aria-pressed="false"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+              Wash
+            </button>
+            <button
               id="mode-roll"
               type="button"
               class="mode-btn"
@@ -299,8 +355,16 @@
                 <path d="M5 17 9 5l5 1.5L10 18.5Z" />
                 <path d="M13 7l6 3-5 10" />
               </svg>
-              Fan Pick
+              Pick
             </button>
+          </div>
+
+          <div id="draw-count-group" class="draw-count-group" role="group" aria-label="Number of cards to draw">
+            <span class="draw-count-label">Draw</span>
+            <button type="button" class="draw-count-btn is-active" data-draw-count="1" aria-pressed="true">1</button>
+            <button type="button" class="draw-count-btn" data-draw-count="2" aria-pressed="false">2</button>
+            <button type="button" class="draw-count-btn" data-draw-count="3" aria-pressed="false">3</button>
+            <button type="button" class="draw-count-btn" data-draw-count="5" aria-pressed="false">5</button>
           </div>
 
           <button id="btn-shuffle-draw" type="button" class="btn-primary-draw">
@@ -379,7 +443,7 @@
                 id="btn-presets"
                 type="button"
                 class="tool-btn"
-                aria-haspopup="menu"
+                aria-haspopup="dialog"
                 aria-expanded="false"
                 aria-controls="presets-popover"
               >
@@ -387,13 +451,13 @@
                   <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
                   <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
                 </svg>
-                Presets
+                Decks
               </button>
               <div
                 id="presets-popover"
                 class="popover presets-popover"
-                role="menu"
-                aria-label="Sample decks"
+                role="dialog"
+                aria-label="Saved decks and presets"
                 hidden
               ></div>
             </div>
@@ -441,7 +505,7 @@
               <input id="toggle-auto-remove" type="checkbox" class="toggle-input" />
             </label>
             <p class="editor-tip">
-              One item per line. Add duplicate lines to weight a card’s odds.
+              One item per line. Add <code>*3</code> (e.g. <code>Pizza *3</code>) or repeat lines to weight odds.
             </p>
           </div>
         </section>
@@ -460,11 +524,29 @@
                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
                 <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
               </svg>
-              Copy Results
+              Copy
             </button>
             <button id="btn-clear-results" type="button" class="tool-btn is-danger" disabled>
-              Clear History
+              Clear
             </button>
+            <div class="results-view-switch" role="group" aria-label="Results view">
+              <button
+                id="btn-results-history"
+                type="button"
+                class="results-view-btn is-active"
+                aria-pressed="true"
+              >
+                History
+              </button>
+              <button
+                id="btn-results-tally"
+                type="button"
+                class="results-view-btn"
+                aria-pressed="false"
+              >
+                Tally
+              </button>
+            </div>
           </div>
 
           <div id="results-empty" class="results-empty">
@@ -488,13 +570,13 @@
       class="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="winner-hero-text"
+      aria-labelledby="winner-eyebrow"
       hidden
     >
-      <div class="modal-card">
+      <div id="winner-modal-card" class="modal-card">
         <p id="winner-eyebrow" class="modal-eyebrow">Draw #1</p>
 
-        <div class="winner-hero-card">
+        <div id="winner-hero-card" class="winner-hero-card">
           <div id="winner-corner-top" class="card-corner card-corner-top suit-crimson" aria-hidden="true">
             <span class="card-suit">✦</span>
           </div>
@@ -503,6 +585,8 @@
             <span class="card-suit">✦</span>
           </div>
         </div>
+
+        <div id="winner-hand-grid" class="winner-hand-grid" hidden></div>
 
         <p id="winner-status-note" class="modal-status-note" hidden></p>
 

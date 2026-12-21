@@ -1,19 +1,21 @@
 /**
  * RollingCards — main application controller.
- * Coordinates deck state, localStorage persistence, URL hash sharing,
- * sound/confetti preferences, sidebar tabs, modals, and keyboard shortcuts.
+ * Coordinates deck state, custom saved decks, localStorage persistence,
+ * URL hash sharing, multi-card draws, table felt themes, sound/confetti,
+ * results history & tally, modals, and keyboard shortcuts.
  */
 
 import {
   DEFAULT_ENTRIES,
   PRESETS,
+  computeResultsTally,
   decodeDeckFromHash,
   encodeDeckToHash,
   fisherYatesShuffle,
   getCardSuitMeta,
   parseEntries,
-  pickRandomEntry,
-  removeSingleOccurrence,
+  pickRandomEntries,
+  removeMultipleOccurrences,
   sortEntries,
 } from './deck.js';
 import { SoundEngine } from './audio.js';
@@ -23,12 +25,14 @@ import { CardStage } from './stage.js';
 const STORAGE_KEY = 'rollingcards:v1';
 
 const DEFAULT_SETTINGS = {
-  mode: 'riffle', // 'riffle' | 'roll' | 'pick'
+  mode: 'riffle', // 'riffle' | 'wash' | 'roll' | 'pick'
+  drawCount: 1, // 1 | 2 | 3 | 5
   speed: 'normal', // 'fast' | 'normal' | 'suspense'
   sound: true,
   confetti: true,
   reducedMotion: false,
   cardBack: 'crimson', // 'crimson' | 'navy' | 'forest'
+  feltTheme: 'emerald', // 'emerald' | 'midnight' | 'burgundy' | 'walnut'
   autoRemove: false,
 };
 
@@ -55,6 +59,13 @@ function formatDrawTime(isoString) {
   }
 }
 
+function getModeDisplayLabel(mode) {
+  if (mode === 'wash') return 'Wash';
+  if (mode === 'roll') return 'Roll';
+  if (mode === 'pick') return 'Fan Pick';
+  return 'Riffle';
+}
+
 function init() {
   // Query DOM elements
   const appShell = document.getElementById('app-shell');
@@ -67,9 +78,11 @@ function init() {
   const drawBtnLabel = document.getElementById('draw-btn-label');
   const modeButtons = {
     riffle: document.getElementById('mode-riffle'),
+    wash: document.getElementById('mode-wash'),
     roll: document.getElementById('mode-roll'),
     pick: document.getElementById('mode-pick'),
   };
+  const drawCountButtons = Array.from(document.querySelectorAll('[data-draw-count]'));
 
   const btnSound = document.getElementById('btn-sound');
   const soundIconOn = document.getElementById('sound-icon-on');
@@ -101,6 +114,8 @@ function init() {
 
   const btnCopyResults = document.getElementById('btn-copy-results');
   const btnClearResults = document.getElementById('btn-clear-results');
+  const btnResultsHistory = document.getElementById('btn-results-history');
+  const btnResultsTally = document.getElementById('btn-results-tally');
   const resultsList = document.getElementById('results-list');
   const resultsEmpty = document.getElementById('results-empty');
 
@@ -108,12 +123,16 @@ function init() {
   const toggleReducedMotion = document.getElementById('toggle-reduced-motion');
   const speedButtons = Array.from(document.querySelectorAll('[data-speed]'));
   const backButtons = Array.from(document.querySelectorAll('[data-card-back]'));
+  const feltButtons = Array.from(document.querySelectorAll('[data-felt-theme]'));
 
   const winnerModal = document.getElementById('winner-modal');
+  const winnerModalCard = document.getElementById('winner-modal-card');
   const winnerEyebrow = document.getElementById('winner-eyebrow');
+  const winnerHeroCard = document.getElementById('winner-hero-card');
   const winnerCornerTop = document.getElementById('winner-corner-top');
   const winnerCornerBottom = document.getElementById('winner-corner-bottom');
   const winnerHeroText = document.getElementById('winner-hero-text');
+  const winnerHandGrid = document.getElementById('winner-hand-grid');
   const winnerStatusNote = document.getElementById('winner-status-note');
   const btnWinnerRemove = document.getElementById('btn-winner-remove');
   const btnWinnerKeep = document.getElementById('btn-winner-keep');
@@ -136,21 +155,31 @@ function init() {
     entries: [],
     removedEntries: Array.isArray(saved?.removedEntries) ? saved.removedEntries.map(String) : [],
     results: Array.isArray(saved?.results) ? saved.results.slice(0, 200) : [],
+    savedDecks: Array.isArray(saved?.savedDecks) ? saved.savedDecks.slice(0, 30) : [],
     settings: {
       ...DEFAULT_SETTINGS,
       ...(saved?.settings && typeof saved.settings === 'object' ? saved.settings : {}),
     },
     activeTab: 'entries',
+    resultsView: 'history', // 'history' | 'tally'
     isAnimating: false,
     isAwaitingPick: false,
     isFocusMode: false,
-    lastWinner: null, // { value, index, autoRemoved, removedDone }
+    lastDraw: null, // { winners: [{ value, index }], autoRemoved, removedDone, removedValues }
     lastClearedText: null,
   };
+  if (![1, 2, 3, 5].includes(Number(state.settings.drawCount))) {
+    state.settings.drawCount = 1;
+  } else {
+    state.settings.drawCount = Number(state.settings.drawCount);
+  }
   state.entries = parseEntries(state.entriesText);
 
   const sound = new SoundEngine(state.settings.sound);
-  const confetti = new ConfettiBurst(confettiCanvas, state.settings.confetti);
+  const confetti = new ConfettiBurst(
+    confettiCanvas,
+    Boolean(state.settings.confetti && !state.settings.reducedMotion),
+  );
 
   const stage = new CardStage({
     stageEl,
@@ -166,27 +195,6 @@ function init() {
     },
   });
 
-  // Populate Presets menu safely with DOM APIs
-  function renderPresetsMenu() {
-    presetsPopover.replaceChildren();
-    Object.entries(PRESETS).forEach(([key, preset]) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'preset-item';
-      btn.setAttribute('role', 'menuitem');
-      const strong = document.createElement('strong');
-      strong.textContent = preset.label;
-      const span = document.createElement('span');
-      span.textContent = `${preset.description} (${preset.entries.length})`;
-      btn.append(strong, span);
-      btn.addEventListener('click', () => {
-        loadPreset(key);
-        closePopovers();
-      });
-      presetsPopover.appendChild(btn);
-    });
-  }
-
   function persistState() {
     try {
       localStorage.setItem(
@@ -195,6 +203,7 @@ function init() {
           entriesText: state.entriesText,
           removedEntries: state.removedEntries,
           results: state.results.slice(0, 200),
+          savedDecks: state.savedDecks.slice(0, 30),
           settings: state.settings,
         }),
       );
@@ -248,6 +257,125 @@ function init() {
     btnPresets.setAttribute('aria-expanded', 'false');
   }
 
+  /**
+   * Populate the Decks popover safely using DOM APIs (Save Current + Saved Decks + Built-in Presets).
+   */
+  function renderDecksPopover() {
+    presetsPopover.replaceChildren();
+
+    // Save current deck form
+    const saveForm = document.createElement('form');
+    saveForm.className = 'deck-save-form';
+
+    const saveInput = document.createElement('input');
+    saveInput.type = 'text';
+    saveInput.id = 'input-save-deck-name';
+    saveInput.className = 'deck-save-input';
+    saveInput.placeholder = 'Save current deck as…';
+    saveInput.maxLength = 40;
+    saveInput.setAttribute('aria-label', 'Name for saved deck');
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.id = 'btn-save-deck';
+    saveBtn.className = 'deck-save-submit';
+    saveBtn.textContent = 'Save';
+    saveBtn.disabled = state.entries.length === 0;
+
+    saveForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (state.entries.length === 0) return;
+      const name = saveInput.value.trim() || `Custom Deck ${state.savedDecks.length + 1}`;
+      const existingIdx = state.savedDecks.findIndex(
+        (d) => d.name.toLowerCase() === name.toLowerCase(),
+      );
+      const record = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        entriesText: state.entriesText,
+        count: state.entries.length,
+      };
+      if (existingIdx >= 0) {
+        state.savedDecks.splice(existingIdx, 1);
+      }
+      state.savedDecks.unshift(record);
+      state.savedDecks = state.savedDecks.slice(0, 30);
+      persistState();
+      renderDecksPopover();
+      showToast(`Saved "${name}"`);
+    });
+
+    saveForm.append(saveInput, saveBtn);
+    presetsPopover.appendChild(saveForm);
+
+    // Saved custom decks section
+    if (state.savedDecks.length > 0) {
+      const savedHeader = document.createElement('div');
+      savedHeader.className = 'popover-section-label';
+      savedHeader.textContent = 'Your Saved Decks';
+      presetsPopover.appendChild(savedHeader);
+
+      state.savedDecks.forEach((deck) => {
+        const row = document.createElement('div');
+        row.className = 'saved-deck-row';
+
+        const loadBtn = document.createElement('button');
+        loadBtn.type = 'button';
+        loadBtn.className = 'preset-item';
+        const strong = document.createElement('strong');
+        strong.textContent = deck.name;
+        const span = document.createElement('span');
+        const deckCount = parseEntries(deck.entriesText).length;
+        span.textContent = `${deckCount} ${deckCount === 1 ? 'card' : 'cards'}`;
+        loadBtn.append(strong, span);
+        loadBtn.addEventListener('click', () => {
+          syncEntriesFromText(deck.entriesText);
+          closePopovers();
+          showToast(`Loaded "${deck.name}"`);
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'saved-deck-delete';
+        delBtn.textContent = '×';
+        delBtn.setAttribute('aria-label', `Delete saved deck ${deck.name}`);
+        delBtn.title = 'Delete deck';
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.savedDecks = state.savedDecks.filter((d) => d.id !== deck.id);
+          persistState();
+          renderDecksPopover();
+          showToast(`Deleted "${deck.name}"`);
+        });
+
+        row.append(loadBtn, delBtn);
+        presetsPopover.appendChild(row);
+      });
+    }
+
+    // Built-in presets section
+    const presetHeader = document.createElement('div');
+    presetHeader.className = 'popover-section-label';
+    presetHeader.textContent = 'Starter Presets';
+    presetsPopover.appendChild(presetHeader);
+
+    Object.entries(PRESETS).forEach(([key, preset]) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'preset-item';
+      const strong = document.createElement('strong');
+      strong.textContent = preset.label;
+      const span = document.createElement('span');
+      span.textContent = `${preset.description} (${preset.entries.length})`;
+      btn.append(strong, span);
+      btn.addEventListener('click', () => {
+        loadPreset(key);
+        closePopovers();
+      });
+      presetsPopover.appendChild(btn);
+    });
+  }
+
   function updateCountsAndBars() {
     const count = state.entries.length;
     entriesCountBadge.textContent = String(count);
@@ -273,11 +401,23 @@ function init() {
   function updateControlsUI() {
     // Mode buttons
     Object.entries(modeButtons).forEach(([modeKey, btn]) => {
+      if (!btn) return;
       const active = state.settings.mode === modeKey;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', String(active));
       btn.disabled = state.isAnimating;
     });
+
+    // Draw count buttons
+    drawCountButtons.forEach((btn) => {
+      const num = Number(btn.dataset.drawCount);
+      const active = state.settings.drawCount === num;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      btn.disabled = state.isAnimating;
+    });
+
+    const effectiveDraw = Math.min(state.settings.drawCount, Math.max(1, state.entries.length));
 
     // Primary draw button state
     if (state.isAwaitingPick) {
@@ -288,11 +428,18 @@ function init() {
       btnShuffleDraw.disabled = true;
       btnShuffleDraw.classList.remove('is-pick-prompt');
       drawBtnLabel.textContent =
-        state.settings.mode === 'roll' ? 'Rolling Cards…' : 'Shuffling…';
+        state.settings.mode === 'roll'
+          ? 'Rolling Cards…'
+          : state.settings.mode === 'wash'
+            ? 'Washing Deck…'
+            : 'Shuffling…';
     } else {
       btnShuffleDraw.disabled = state.entries.length === 0;
       btnShuffleDraw.classList.remove('is-pick-prompt');
-      drawBtnLabel.textContent = 'Shuffle & Draw';
+      drawBtnLabel.textContent =
+        state.entries.length > 0 && effectiveDraw > 1
+          ? `Shuffle & Draw ${effectiveDraw}`
+          : 'Shuffle & Draw';
     }
 
     // Sound toggle
@@ -311,11 +458,24 @@ function init() {
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', String(active));
     });
+    feltButtons.forEach((btn) => {
+      const active = btn.dataset.feltTheme === state.settings.feltTheme;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
     toggleConfetti.checked = Boolean(state.settings.confetti);
     toggleReducedMotion.checked = Boolean(state.settings.reducedMotion);
     toggleAutoRemove.checked = Boolean(state.settings.autoRemove);
     document.documentElement.dataset.reducedMotion = String(Boolean(state.settings.reducedMotion));
+    document.documentElement.dataset.felt = state.settings.feltTheme || 'emerald';
     confetti.setEnabled(Boolean(state.settings.confetti && !state.settings.reducedMotion));
+
+    // Results view switch
+    const isHistory = state.resultsView === 'history';
+    btnResultsHistory.classList.toggle('is-active', isHistory);
+    btnResultsHistory.setAttribute('aria-pressed', String(isHistory));
+    btnResultsTally.classList.toggle('is-active', !isHistory);
+    btnResultsTally.setAttribute('aria-pressed', String(!isHistory));
 
     // Focus mode
     appShell.dataset.focus = String(state.isFocusMode);
@@ -334,6 +494,44 @@ function init() {
     }
     resultsEmpty.hidden = true;
     resultsList.hidden = false;
+
+    if (state.resultsView === 'tally') {
+      const tally = computeResultsTally(state.results);
+      const maxCount = tally[0]?.count || 1;
+      tally.forEach((row) => {
+        const li = document.createElement('li');
+        li.className = 'tally-item';
+
+        const top = document.createElement('div');
+        top.className = 'tally-row-top';
+
+        const suit = document.createElement('span');
+        suit.className = `result-suit ${row.colorClass || 'suit-crimson'}`;
+        suit.setAttribute('aria-hidden', 'true');
+        suit.textContent = row.symbol || '✦';
+
+        const name = document.createElement('div');
+        name.className = 'result-name';
+        name.textContent = row.value;
+
+        const stat = document.createElement('span');
+        stat.className = 'tally-stat';
+        stat.textContent = `${row.count}× · ${row.share}%`;
+
+        top.append(suit, name, stat);
+
+        const track = document.createElement('div');
+        track.className = 'tally-bar-track';
+        const fill = document.createElement('div');
+        fill.className = 'tally-bar-fill';
+        fill.style.width = `${Math.max(8, Math.round((row.count / maxCount) * 100))}%`;
+        track.appendChild(fill);
+
+        li.append(top, track);
+        resultsList.appendChild(li);
+      });
+      return;
+    }
 
     state.results.forEach((item, idx) => {
       const drawNumber = state.results.length - idx;
@@ -359,12 +557,7 @@ function init() {
       const meta = document.createElement('div');
       meta.className = 'result-meta';
       const timeLabel = formatDrawTime(item.timestamp);
-      const modeLabel =
-        item.mode === 'roll'
-          ? 'Roll'
-          : item.mode === 'pick'
-            ? 'Fan Pick'
-            : 'Riffle';
+      const modeLabel = getModeDisplayLabel(item.mode);
       meta.textContent = timeLabel ? `${modeLabel} · ${timeLabel}` : modeLabel;
 
       body.append(name, meta);
@@ -404,40 +597,88 @@ function init() {
     showToast(`Loaded "${preset.label}"`);
   }
 
-  function openWinnerModal(winner, suitMeta, drawNumber, autoRemoved) {
-    state.lastWinner = {
-      value: winner.value,
-      index: winner.index,
+  function openWinnerModal(winners, totalResultsCount, autoRemoved, removedValues = []) {
+    state.lastDraw = {
+      winners,
       autoRemoved,
       removedDone: autoRemoved,
+      removedValues: [...removedValues],
     };
 
-    winnerEyebrow.textContent = `Draw #${drawNumber}`;
-    winnerHeroText.textContent = winner.value;
-    winnerHeroText.classList.toggle('is-long', Array.from(winner.value).length > 26);
+    const isMulti = winners.length > 1;
+    winnerModalCard.classList.toggle('is-multi-hand', isMulti);
 
-    winnerCornerTop.className = `card-corner card-corner-top ${suitMeta.colorClass}`;
-    winnerCornerTop.replaceChildren();
-    const s1 = document.createElement('span');
-    s1.className = 'card-suit';
-    s1.textContent = suitMeta.symbol;
-    winnerCornerTop.appendChild(s1);
+    if (!isMulti) {
+      const winner = winners[0];
+      const suitMeta = getCardSuitMeta(winner.index, winner.value);
 
-    winnerCornerBottom.className = `card-corner card-corner-bottom ${suitMeta.colorClass}`;
-    winnerCornerBottom.replaceChildren();
-    const s2 = document.createElement('span');
-    s2.className = 'card-suit';
-    s2.textContent = suitMeta.symbol;
-    winnerCornerBottom.appendChild(s2);
+      winnerEyebrow.textContent = `Draw #${totalResultsCount}`;
+      winnerHeroCard.hidden = false;
+      winnerHandGrid.hidden = true;
+      winnerHandGrid.replaceChildren();
+
+      winnerHeroText.textContent = winner.value;
+      winnerHeroText.classList.toggle('is-long', Array.from(winner.value).length > 26);
+
+      winnerCornerTop.className = `card-corner card-corner-top ${suitMeta.colorClass}`;
+      winnerCornerTop.replaceChildren();
+      const s1 = document.createElement('span');
+      s1.className = 'card-suit';
+      s1.textContent = suitMeta.symbol;
+      winnerCornerTop.appendChild(s1);
+
+      winnerCornerBottom.className = `card-corner card-corner-bottom ${suitMeta.colorClass}`;
+      winnerCornerBottom.replaceChildren();
+      const s2 = document.createElement('span');
+      s2.className = 'card-suit';
+      s2.textContent = suitMeta.symbol;
+      winnerCornerBottom.appendChild(s2);
+    } else {
+      winnerEyebrow.textContent = `Drawn Hand · ${winners.length} Cards`;
+      winnerHeroCard.hidden = true;
+      winnerHandGrid.hidden = false;
+      winnerHandGrid.replaceChildren();
+
+      winners.forEach((win) => {
+        const suitMeta = getCardSuitMeta(win.index, win.value);
+        const mini = document.createElement('div');
+        mini.className = 'winner-mini-card';
+
+        const top = document.createElement('div');
+        top.className = `card-corner card-corner-top ${suitMeta.colorClass}`;
+        top.setAttribute('aria-hidden', 'true');
+        const ts = document.createElement('span');
+        ts.className = 'card-suit';
+        ts.textContent = suitMeta.symbol;
+        top.appendChild(ts);
+
+        const label = document.createElement('span');
+        label.className = `winner-mini-label${Array.from(win.value).length > 18 ? ' is-long' : ''}`;
+        label.textContent = win.value;
+
+        const bot = document.createElement('div');
+        bot.className = `card-corner card-corner-bottom ${suitMeta.colorClass}`;
+        bot.setAttribute('aria-hidden', 'true');
+        const bs = document.createElement('span');
+        bs.className = 'card-suit';
+        bs.textContent = suitMeta.symbol;
+        bot.appendChild(bs);
+
+        mini.append(top, label, bot);
+        winnerHandGrid.appendChild(mini);
+      });
+    }
 
     if (autoRemoved) {
-      winnerStatusNote.textContent = 'Automatically removed from deck';
+      winnerStatusNote.textContent = isMulti
+        ? `Automatically removed ${winners.length} cards from deck`
+        : 'Automatically removed from deck';
       winnerStatusNote.hidden = false;
       btnWinnerRemove.textContent = 'Removed — Undo';
       btnWinnerKeep.textContent = 'Close';
     } else {
       winnerStatusNote.hidden = true;
-      btnWinnerRemove.textContent = 'Remove from Deck';
+      btnWinnerRemove.textContent = isMulti ? 'Remove All from Deck' : 'Remove from Deck';
       btnWinnerKeep.textContent = 'Keep in Deck';
     }
 
@@ -448,36 +689,35 @@ function init() {
 
   function closeWinnerModal({ restoreIdle = true } = {}) {
     winnerModal.hidden = true;
-    state.lastWinner = null;
+    state.lastDraw = null;
     if (restoreIdle && !state.isAnimating) {
       stage.renderIdle(state.entries, { backStyle: state.settings.cardBack });
     }
   }
 
-  function removeWinnerFromDeck() {
-    if (!state.lastWinner) return;
-    const { value, index } = state.lastWinner;
-    const result = removeSingleOccurrence(state.entries, value, index);
-    if (result.removedValue !== null) {
-      state.removedEntries.push(result.removedValue);
+  function removeLastDrawFromDeck() {
+    if (!state.lastDraw || state.lastDraw.winners.length === 0) return [];
+    const result = removeMultipleOccurrences(state.entries, state.lastDraw.winners);
+    if (result.removedValues.length > 0) {
+      state.removedEntries.push(...result.removedValues);
       syncEntriesFromText(result.entries.join('\n'), { rerenderStage: false });
-      return true;
     }
-    return false;
+    return result.removedValues;
   }
 
-  function undoAutoRemoveWinner() {
-    if (!state.lastWinner || !state.lastWinner.removedDone) return;
-    const { value } = state.lastWinner;
-    const removedIdx = state.removedEntries.lastIndexOf(value);
-    if (removedIdx !== -1) {
-      state.removedEntries.splice(removedIdx, 1);
-    }
-    const restored = [...state.entries, value];
+  function undoAutoRemoveLastDraw() {
+    if (!state.lastDraw || !state.lastDraw.removedDone) return;
+    const toRestore = state.lastDraw.removedValues;
+    toRestore.forEach((val) => {
+      const idx = state.removedEntries.lastIndexOf(val);
+      if (idx !== -1) state.removedEntries.splice(idx, 1);
+    });
+    const restored = [...state.entries, ...toRestore];
     syncEntriesFromText(restored.join('\n'), { rerenderStage: false });
-    state.lastWinner.removedDone = false;
+    state.lastDraw.removedDone = false;
     winnerStatusNote.textContent = 'Restored back to deck';
-    btnWinnerRemove.textContent = 'Remove from Deck';
+    btnWinnerRemove.textContent =
+      state.lastDraw.winners.length > 1 ? 'Remove All from Deck' : 'Remove from Deck';
     btnWinnerAgain.disabled = state.entries.length === 0;
   }
 
@@ -501,6 +741,7 @@ function init() {
     updateControlsUI();
 
     const mode = state.settings.mode;
+    const drawCount = Math.min(state.settings.drawCount, state.entries.length);
     const options = {
       backStyle: state.settings.cardBack,
       speed: state.settings.speed,
@@ -509,22 +750,41 @@ function init() {
 
     let outcome = null;
     if (mode === 'riffle') {
-      const winner = pickRandomEntry(state.entries);
-      setStatusBanner('Riffle shuffling the deck…');
-      outcome = await stage.playRiffle(state.entries, winner, options);
+      const winners = pickRandomEntries(state.entries, drawCount);
+      setStatusBanner(
+        drawCount > 1 ? `Riffle shuffling ${drawCount} cards…` : 'Riffle shuffling the deck…',
+      );
+      outcome = await stage.playRiffle(state.entries, winners, options);
+    } else if (mode === 'wash') {
+      const winners = pickRandomEntries(state.entries, drawCount);
+      setStatusBanner('Washing cards across the table…');
+      outcome = await stage.playWash(state.entries, winners, options);
     } else if (mode === 'roll') {
-      const winner = pickRandomEntry(state.entries);
+      const winners = pickRandomEntries(state.entries, drawCount);
       setStatusBanner('Rolling through the deck…');
-      outcome = await stage.playRoll(state.entries, winner, options);
+      outcome = await stage.playRoll(state.entries, winners, options);
     } else {
-      const preShuffled = fisherYatesShuffle(state.entries);
+      const indexedShuffled = fisherYatesShuffle(
+        state.entries.map((value, index) => ({ index, value })),
+      );
       setStatusBanner('Shuffling mystery cards…');
-      outcome = await stage.playFanPick(state.entries, preShuffled, {
+      outcome = await stage.playFanPick(state.entries, indexedShuffled, {
         ...options,
-        onAwaitPick: () => {
+        drawCount,
+        onAwaitPick: (targetPicks) => {
           state.isAwaitingPick = true;
-          setStatusBanner('Choose any card to reveal');
+          setStatusBanner(
+            targetPicks > 1
+              ? `Choose ${targetPicks} cards to reveal`
+              : 'Choose any card to reveal',
+          );
           updateControlsUI();
+        },
+        onPickProgress: (pickedSoFar, targetPicks) => {
+          const remaining = targetPicks - pickedSoFar;
+          setStatusBanner(
+            remaining === 1 ? 'Choose 1 final card' : `Choose ${remaining} more cards`,
+          );
         },
       });
     }
@@ -533,33 +793,43 @@ function init() {
     state.isAwaitingPick = false;
     setStatusBanner('');
 
-    if (!outcome || outcome.cancelled || !outcome.winner) {
+    const winners =
+      Array.isArray(outcome?.winners) && outcome.winners.length > 0
+        ? outcome.winners
+        : outcome?.winner
+          ? [outcome.winner]
+          : [];
+
+    if (!outcome || outcome.cancelled || winners.length === 0) {
       updateControlsUI();
       return;
     }
 
-    const { winner } = outcome;
-    const suitMeta = getCardSuitMeta(winner.index, winner.value);
-
-    // Record result
-    state.results.unshift({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      value: winner.value,
-      symbol: suitMeta.symbol,
-      colorClass: suitMeta.colorClass,
-      mode,
-      timestamp: new Date().toISOString(),
+    // Record every drawn card into Results history
+    const nowIso = new Date().toISOString();
+    winners.forEach((winner, idx) => {
+      const suitMeta = getCardSuitMeta(winner.index, winner.value);
+      state.results.unshift({
+        id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        value: winner.value,
+        symbol: suitMeta.symbol,
+        colorClass: suitMeta.colorClass,
+        mode,
+        timestamp: nowIso,
+      });
     });
     renderResultsList();
 
     // Auto-remove if enabled
     let autoRemoved = false;
+    let removedValues = [];
     if (state.settings.autoRemove) {
-      const removed = removeSingleOccurrence(state.entries, winner.value, winner.index);
-      if (removed.removedValue !== null) {
-        state.removedEntries.push(removed.removedValue);
+      const removed = removeMultipleOccurrences(state.entries, winners);
+      if (removed.removedValues.length > 0) {
+        state.removedEntries.push(...removed.removedValues);
         syncEntriesFromText(removed.entries.join('\n'), { rerenderStage: false });
         autoRemoved = true;
+        removedValues = removed.removedValues;
       }
     }
 
@@ -568,7 +838,7 @@ function init() {
 
     sound.playWinnerChime();
     confetti.launch();
-    openWinnerModal(winner, suitMeta, state.results.length, autoRemoved);
+    openWinnerModal(winners, state.results.length, autoRemoved, removedValues);
   }
 
   // ---------- Event Wiring ----------
@@ -592,6 +862,7 @@ function init() {
   btnShuffleDraw.addEventListener('click', () => startDraw());
 
   Object.entries(modeButtons).forEach(([modeKey, btn]) => {
+    if (!btn) return;
     btn.addEventListener('click', () => {
       if (state.isAnimating) return;
       sound.unlock();
@@ -602,8 +873,32 @@ function init() {
     });
   });
 
+  drawCountButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (state.isAnimating) return;
+      const num = Number(btn.dataset.drawCount);
+      if (![1, 2, 3, 5].includes(num)) return;
+      sound.unlock();
+      state.settings.drawCount = num;
+      persistState();
+      updateControlsUI();
+    });
+  });
+
   tabEntries.addEventListener('click', () => setActiveTab('entries'));
   tabResults.addEventListener('click', () => setActiveTab('results'));
+
+  btnResultsHistory.addEventListener('click', () => {
+    state.resultsView = 'history';
+    updateControlsUI();
+    renderResultsList();
+  });
+
+  btnResultsTally.addEventListener('click', () => {
+    state.resultsView = 'tally';
+    updateControlsUI();
+    renderResultsList();
+  });
 
   btnShuffleList.addEventListener('click', () => {
     if (state.entries.length < 2) return;
@@ -625,6 +920,9 @@ function init() {
     e.stopPropagation();
     const open = presetsPopover.hidden;
     closePopovers();
+    if (open) {
+      renderDecksPopover();
+    }
     presetsPopover.hidden = !open;
     btnPresets.setAttribute('aria-expanded', String(open));
   });
@@ -661,12 +959,17 @@ function init() {
 
   btnCopyResults.addEventListener('click', async () => {
     if (state.results.length === 0) return;
-    const text = state.results
-      .map((item, i) => `${state.results.length - i}. ${item.value}`)
-      .join('\n');
+    const text =
+      state.resultsView === 'tally'
+        ? computeResultsTally(state.results)
+            .map((row) => `${row.value}: ${row.count} (${row.share}%)`)
+            .join('\n')
+        : state.results
+            .map((item, i) => `${state.results.length - i}. ${item.value}`)
+            .join('\n');
     try {
       await navigator.clipboard.writeText(text);
-      showToast('Results copied to clipboard');
+      showToast(state.resultsView === 'tally' ? 'Tally copied to clipboard' : 'Results copied to clipboard');
     } catch {
       showToast('Could not access clipboard');
     }
@@ -713,6 +1016,14 @@ function init() {
       if (!state.isAnimating) {
         stage.renderIdle(state.entries, { backStyle: state.settings.cardBack });
       }
+    });
+  });
+
+  feltButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.settings.feltTheme = btn.dataset.feltTheme;
+      persistState();
+      updateControlsUI();
     });
   });
 
@@ -770,16 +1081,17 @@ function init() {
 
   // Winner modal actions
   btnWinnerRemove.addEventListener('click', () => {
-    if (!state.lastWinner) return;
-    if (state.lastWinner.removedDone) {
-      undoAutoRemoveWinner();
+    if (!state.lastDraw) return;
+    if (state.lastDraw.removedDone) {
+      undoAutoRemoveLastDraw();
       return;
     }
-    const removedVal = state.lastWinner.value;
-    const removed = removeWinnerFromDeck();
+    const removedVals = removeLastDrawFromDeck();
     closeWinnerModal({ restoreIdle: true });
-    if (removed) {
-      showToast(`Removed "${removedVal}" from deck`);
+    if (removedVals.length === 1) {
+      showToast(`Removed "${removedVals[0]}" from deck`);
+    } else if (removedVals.length > 1) {
+      showToast(`Removed ${removedVals.length} cards from deck`);
     }
   });
 
@@ -875,7 +1187,7 @@ function init() {
 
   // Initial render
   entriesInput.value = state.entriesText;
-  renderPresetsMenu();
+  renderDecksPopover();
   renderResultsList();
   updateControlsUI();
   stage.renderIdle(state.entries, { backStyle: state.settings.cardBack });
