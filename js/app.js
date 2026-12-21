@@ -9,8 +9,8 @@ import {
   DEFAULT_ENTRIES,
   PRESETS,
   computeResultsTally,
-  decodeDeckFromHash,
-  encodeDeckToHash,
+  decodeDeckFromHashAsync,
+  encodeDeckToCompactHash,
   fisherYatesShuffle,
   getCardSuitMeta,
   parseEntries,
@@ -66,7 +66,7 @@ function getModeDisplayLabel(mode) {
   return 'Riffle';
 }
 
-function init() {
+async function init() {
   // Query DOM elements
   const appShell = document.getElementById('app-shell');
   const stageEl = document.getElementById('card-stage');
@@ -143,7 +143,7 @@ function init() {
 
   // Hydrate initial state (URL hash deck overrides saved deck when valid)
   const saved = loadSavedState();
-  const hashDeck = decodeDeckFromHash(window.location.hash);
+  const hashDeck = await decodeDeckFromHashAsync(window.location.hash);
 
   const state = {
     entriesText:
@@ -1039,23 +1039,47 @@ function init() {
     updateControlsUI();
   });
 
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to legacy textarea copy
+      }
+    }
+    try {
+      const helper = document.createElement('textarea');
+      helper.value = text;
+      helper.setAttribute('readonly', '');
+      helper.style.position = 'fixed';
+      helper.style.opacity = '0';
+      document.body.appendChild(helper);
+      helper.select();
+      const copied = document.execCommand('copy');
+      helper.remove();
+      return Boolean(copied);
+    } catch {
+      return false;
+    }
+  }
+
   btnShare.addEventListener('click', async () => {
     if (state.entries.length === 0) {
       showToast('Add cards before sharing');
       return;
     }
-    const hash = encodeDeckToHash(state.entries);
-    try {
-      window.history.replaceState(null, '', hash);
-    } catch {
-      window.location.hash = hash;
-    }
-    const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
+    const rawLines = state.entriesText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const hash = await encodeDeckToCompactHash(rawLines.length > 0 ? rawLines : state.entries);
+    const shareUrl = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+    const copied = await copyTextToClipboard(shareUrl);
+    if (copied) {
       showToast('Share link copied!');
-    } catch {
-      showToast('Link updated in address bar');
+    } else {
+      showToast('Could not copy link automatically');
     }
   });
 
@@ -1193,7 +1217,18 @@ function init() {
   stage.renderIdle(state.entries, { backStyle: state.settings.cardBack });
 
   if (hashDeck !== null) {
-    showToast(`Loaded shared deck (${hashDeck.length} ${hashDeck.length === 1 ? 'card' : 'cards'})`);
+    persistState();
+    try {
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}`,
+      );
+    } catch {
+      // Ignore if history API is restricted
+    }
+    const cardCount = state.entries.length;
+    showToast(`Loaded shared deck (${cardCount} ${cardCount === 1 ? 'card' : 'cards'})`);
   }
 }
 

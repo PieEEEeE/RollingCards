@@ -12,7 +12,9 @@ import {
   computeResultsTally,
   sortEntries,
   encodeDeckToHash,
+  encodeDeckToCompactHash,
   decodeDeckFromHash,
+  decodeDeckFromHashAsync,
   getCardTypographyClass,
   getCardSuitMeta,
   sampleDeckForStage,
@@ -136,6 +138,34 @@ describe('encodeDeckToHash / decodeDeckFromHash', () => {
     assert.equal(decodeDeckFromHash('#deck='), null);
     assert.equal(decodeDeckFromHash('#deck=***not-base64***'), null);
     assert.equal(decodeDeckFromHash('#deck=' + Buffer.from('{"a":1}').toString('base64url')), null);
+  });
+
+  it('produces shorter compact hashes and round-trips short, weighted, unicode, and large decks', async () => {
+    const starterCompact = await encodeDeckToCompactHash(DEFAULT_ENTRIES);
+    const starterLegacy = encodeDeckToHash(DEFAULT_ENTRIES);
+    assert.ok(starterCompact.startsWith('#d=') || starterCompact.startsWith('#l='));
+    assert.ok(
+      starterCompact.length < starterLegacy.length,
+      `Expected compact hash (${starterCompact.length}) to be shorter than legacy (${starterLegacy.length})`,
+    );
+    assert.deepEqual(await decodeDeckFromHashAsync(starterCompact), DEFAULT_ENTRIES);
+    // Legacy #deck= links remain readable via decodeDeckFromHashAsync
+    assert.deepEqual(await decodeDeckFromHashAsync(starterLegacy), DEFAULT_ENTRIES);
+
+    const unicodeDeck = ['Pizza *3', 'Ramen 🍜', 'សួស្តីកម្ពុជា', '日本語カード'];
+    const unicodeHash = await encodeDeckToCompactHash(unicodeDeck);
+    assert.deepEqual(await decodeDeckFromHashAsync(unicodeHash), unicodeDeck);
+
+    // Larger repetitive deck benefits strongly from deflate-raw (#d=)
+    const largeDeck = Array.from({ length: 40 }, (_, i) => `Team Member ${i + 1}`);
+    const largeCompact = await encodeDeckToCompactHash(largeDeck);
+    const largeLegacy = encodeDeckToHash(largeDeck);
+    assert.ok(largeCompact.startsWith('#d='));
+    assert.ok(largeCompact.length < largeLegacy.length * 0.5);
+    assert.deepEqual(await decodeDeckFromHashAsync(largeCompact), largeDeck);
+
+    // Malformed compressed hash returns null cleanly
+    assert.equal(await decodeDeckFromHashAsync('#d=not_valid_deflate_bytes'), null);
   });
 });
 

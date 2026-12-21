@@ -313,8 +313,18 @@ function base64UrlToBytes(base64Url) {
   return new Uint8Array(Buffer.from(base64, 'base64'));
 }
 
+const PLAIN_HASH_PREFIX = 'l=';
+const COMPRESSED_HASH_PREFIX = 'd=';
+
+async function transformStreamBytes(bytes, stream) {
+  const piped = new Blob([bytes]).stream().pipeThrough(stream);
+  const buffer = await new Response(piped).arrayBuffer();
+  return new Uint8Array(buffer);
+}
+
 /**
  * Encode a list of entries into a UTF-8-safe base64url hash string ("#deck=...").
+ * Kept for backwards compatibility with legacy share links.
  */
 export function encodeDeckToHash(entries) {
   const clean = Array.isArray(entries)
@@ -326,12 +336,57 @@ export function encodeDeckToHash(entries) {
 }
 
 /**
- * Decode a "#deck=..." hash back into an array of entry strings.
- * Returns null safely if the hash is absent or malformed.
+ * Encode a list of deck lines into the shortest possible URL hash:
+ * compares compact newline UTF-8 ("#l=...") against deflate-raw compressed ("#d=...")
+ * and returns whichever is shorter.
+ */
+export async function encodeDeckToCompactHash(lines) {
+  const clean = Array.isArray(lines)
+    ? lines.map((item) => String(item).trim()).filter(Boolean)
+    : [];
+  const plainText = clean.join('\n');
+  const rawBytes = new TextEncoder().encode(plainText);
+  const plainHash = `#${PLAIN_HASH_PREFIX}${bytesToBase64Url(rawBytes)}`;
+
+  if (typeof globalThis.CompressionStream === 'function' && rawBytes.byteLength > 0) {
+    try {
+      const compressed = await transformStreamBytes(
+        rawBytes,
+        new globalThis.CompressionStream('deflate-raw'),
+      );
+      const compressedHash = `#${COMPRESSED_HASH_PREFIX}${bytesToBase64Url(compressed)}`;
+      return compressedHash.length < plainHash.length ? compressedHash : plainHash;
+    } catch {
+      // Fall back to compact plain hash if deflate-raw is unsupported
+    }
+  }
+
+  return plainHash;
+}
+
+/**
+ * Decode a legacy "#deck=..." or compact "#l=..." hash synchronously into an array of lines.
+ * Returns null safely if the hash is absent, compressed ("#d=..."), or malformed.
  */
 export function decodeDeckFromHash(hash) {
   if (typeof hash !== 'string' || hash.length === 0) return null;
   const trimmed = hash.startsWith('#') ? hash.slice(1) : hash;
+
+  if (trimmed.startsWith(PLAIN_HASH_PREFIX)) {
+    const payload = trimmed.slice(PLAIN_HASH_PREFIX.length);
+    if (!payload) return null;
+    try {
+      const bytes = base64UrlToBytes(payload);
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      return text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    } catch {
+      return null;
+    }
+  }
+
   if (!trimmed.startsWith(HASH_PREFIX)) return null;
 
   const payload = trimmed.slice(HASH_PREFIX.length);
@@ -350,6 +405,36 @@ export function decodeDeckFromHash(hash) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Decode any RollingCards share hash ("#d=..." compressed, "#l=..." compact, or legacy "#deck=...").
+ * Returns null safely if the hash is absent or malformed.
+ */
+export async function decodeDeckFromHashAsync(hash) {
+  if (typeof hash !== 'string' || hash.length === 0) return null;
+  const trimmed = hash.startsWith('#') ? hash.slice(1) : hash;
+
+  if (trimmed.startsWith(COMPRESSED_HASH_PREFIX)) {
+    const payload = trimmed.slice(COMPRESSED_HASH_PREFIX.length);
+    if (!payload || typeof globalThis.DecompressionStream !== 'function') return null;
+    try {
+      const compressedBytes = base64UrlToBytes(payload);
+      const rawBytes = await transformStreamBytes(
+        compressedBytes,
+        new globalThis.DecompressionStream('deflate-raw'),
+      );
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+      return text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    } catch {
+      return null;
+    }
+  }
+
+  return decodeDeckFromHash(hash);
 }
 
 /**
